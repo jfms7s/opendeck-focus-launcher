@@ -256,6 +256,58 @@ you ran and what you saw, as in `.github/pull_request_template.md`); the
 `pr-verification` check fails without one. `cargo audit` runs on every pull
 request, every Monday (`audit.yml`) and before every release draft.
 
+## Mutation testing
+
+[cargo-mutants](https://mutants.rs/) 27.1.0 checks that the tests fail when the
+code changes. The settings are in `.cargo/mutants.toml`.
+
+```bash
+cargo install --locked cargo-mutants@27.1.0
+mkdir -p ~/.cache/mutation-tmp
+TMPDIR=~/.cache/mutation-tmp CARGO_BUILD_JOBS=2 cargo mutants -j 2
+```
+
+- **Scope:** all of `src/` except:
+  - `main` itself and the macOS-only code (`src/backend/macos.rs` and the
+    `cfg(target_os = "macos")` functions in `apps.rs`, `select.rs` and
+    `icon.rs`), which Linux never builds;
+  - three one-call openaction hooks (`send_apps_to_pi`, `key_up`,
+    `DeckPainter::paint`), which no test can reach without OpenDeck;
+  - two equivalent mutants in `decision::step`;
+  - for now, four mutants that make the tests run real host programs:
+    `sandboxed()` forced true and `host_argv`'s `!` deleted (the tests then
+    run `flatpak-spawn --host`, which goes over the session bus), and
+    `WindowClass::as_str` returning a fixed string (the X11 test then runs the
+    real `wmctrl`). Tests never touch the desktop session. These four come
+    back in once `host.rs` and the X11 backend have a test seam.
+  - the macOS-twin excludes in `apps.rs`, `select.rs` and `icon.rs` and the
+    `decision.rs` equivalents match by line number in `.cargo/mutants.toml`:
+    when those lines move, update the `exclude_re` entries, or the score drops.
+- **Baseline:** 77.2% on 2026-12-06 (797 mutants: 440 caught, 1 timed out,
+  130 missed, 226 unviable and left out; 10 to 30 minutes locally with `-j 2`,
+  depending on what else the machine runs). Score = (caught + timeout) /
+  (caught + timeout + missed). Nearly half of the missed mutants are in the
+  backends' trait methods, which run the real kdotool, wmctrl/xdotool or Window
+  Calls, and in the openaction handlers.
+- **Threshold:** 72 (baseline floor minus 5), the `threshold` input in
+  `.github/workflows/mutation.yml`: the full run fails below it. Raise it as
+  the score improves; don't lower it to get a red run through.
+- **Report:** `mutants.out/` (`missed.txt` lists the survivors, `outcomes.json`
+  the counts, `log/` one log per mutant).
+- **CI:** `.github/workflows/mutation.yml` calls `opendeck-plugin-ci`'s reusable
+  `mutation.yml`. Every Monday at 05:07 UTC (and on demand with
+  `gh workflow run mutation.yml`) it runs every mutant and checks the
+  threshold. On pull requests touching `src/`, `Cargo.toml`, `Cargo.lock` or
+  `.cargo/mutants.toml` it mutates only the changed lines and only reports; it
+  never blocks a merge and is not a required check. Both upload `mutants.out/`
+  as the `mutation-report` artifact (14 days).
+- **Equivalent mutants:** when a surviving mutant can't change behaviour, add
+  an `exclude_re` entry matching its name (as `cargo mutants --list` prints it)
+  to `.cargo/mutants.toml`, with a comment giving the reason. `exclude_re` is
+  also used, temporarily and with a reason, for mutants whose tests would reach
+  the desktop session, until the test gets a seam. Don't skip a mutant just
+  because no test catches it; add the test.
+
 ## Releasing
 
 1. Bump `version` in `Cargo.toml` and `Version` in `assets/manifest.json`

@@ -17,6 +17,7 @@ cargo clippy --target aarch64-apple-darwin --all-targets --locked -- -D warnings
 cargo test --locked
 node --test tests/*.test.mjs       # property inspector
 node build.mjs --check-only        # Cargo/manifest version, action UUID, CodePaths
+TMPDIR=~/.cache/mutation-tmp CARGO_BUILD_JOBS=2 cargo mutants -j 2   # mutation testing, 10-30 min (README "Mutation testing")
 ```
 
 ## Scope (frozen surfaces)

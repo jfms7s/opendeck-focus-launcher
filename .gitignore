@@ -5,3 +5,4 @@
 SHA256SUMS
 .quality/
 .worktrees/
+mutants.out*/

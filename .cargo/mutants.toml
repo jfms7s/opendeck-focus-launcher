@@ -1,0 +1,39 @@
+# cargo-mutants settings (CI: opendeck-plugin-ci's reusable mutation.yml; README "Mutation testing").
+# A mutant gets 3x the unmutated test time before it counts as timed out.
+timeout_multiplier = 3.0
+# The macOS Accessibility backend is cfg(target_os = "macos"): Linux (local and CI) never
+# compiles it, so its mutants change nothing that is built. Its platform-neutral half,
+# src/backend/mac_ids.rs, and src/bundle.rs are tested everywhere and stay in.
+exclude_globs = ["src/backend/macos.rs"]
+exclude_re = [
+    # main itself: logging, backend selection from the session's env, openaction::run.
+    # The rest of src/main.rs is module declarations.
+    "replace main -> ",
+    # The other cfg(target_os = "macos") items, in files Linux builds: list_installed_apps
+    # (macOS twin at apps.rs:40), select_backend (macOS twin at select.rs:90) and
+    # icns_to_png (runs /usr/bin/sips). Matched by line because their Linux twins share
+    # the name; move these lines if the functions move.
+    "^src/apps\\.rs:42:",
+    "^src/backend/select\\.rs:96:",
+    "^src/icon\\.rs:(260|274):",
+    # Plugin wiring with no logic: one openaction call each, unreachable without an
+    # OpenDeck instance (tests can't build an openaction Instance).
+    "FocusOrLaunchAction::send_apps_to_pi ",
+    "<impl Action for FocusOrLaunchAction>::key_up ",
+    "<impl Painter for DeckPainter>::paint ",
+    # Equivalent: in decision::step's `None if ticks < 0` arm, ticks is never > 0 (the arm
+    # before takes those), and ticks == 0 gives (len + 0).rem_euclid(len) == 0, the same as
+    # the `None => 0` arm. So `ticks < 0` -> `true` or `<=` can't change the result.
+    "replace match guard ticks < 0 with true in step",
+    "src/decision\\.rs:61:23: replace < with <= in step",
+    # Temporary, not equivalent mutants: these four make the tests run real host programs.
+    # With sandboxed() forced true (or host_argv's `!` deleted), the apps/process tests run
+    # `flatpak-spawn --host sh -c ...`, which goes over the real session bus. With as_str()
+    # returning "" or "xyzzy", x11::tests::list_windows_skips_wmctrl_for_a_spaced_class runs
+    # the real `wmctrl -l -x` against the desktop session. Tests must not reach the session.
+    # All four are caught when the tools are absent. Remove these once host.rs and the X11
+    # backend have a test seam for the program they run.
+    "replace sandboxed -> bool with true",
+    "delete ! in host_argv",
+    "replace WindowClass::as_str -> &str with ",
+]
