@@ -280,6 +280,9 @@ TMPDIR=~/.cache/mutation-tmp CARGO_BUILD_JOBS=2 cargo mutants -j 2
     `WindowClass::as_str` returning a fixed string (the X11 test then runs the
     real `wmctrl`). Tests never touch the desktop session. These four come
     back in once `host.rs` and the X11 backend have a test seam.
+  - the macOS-twin excludes in `apps.rs`, `select.rs` and `icon.rs` and the
+    `decision.rs` equivalents match by line number in `.cargo/mutants.toml`:
+    when those lines move, update the `exclude_re` entries, or the score drops.
 - **Baseline:** 77.2% on 2026-12-06 (797 mutants: 440 caught, 1 timed out,
   130 missed, 226 unviable and left out; 10 to 30 minutes locally with `-j 2`,
   depending on what else the machine runs). Score = (caught + timeout) /
