@@ -14,10 +14,14 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    uses: jfms7s/opendeck-plugin-ci/.github/workflows/release.yml@23bbcf8f5867f8c5e104d4444dc5c04a287a9704 # main after v0.1.1 (mutation.yml, SHA-pinned eng-metrics-lab)
+    uses: jfms7s/opendeck-plugin-ci/.github/workflows/release.yml@63750bba562e6e2f817dbe9652ed4272dcfff562 # main after v0.1.1 (release runs CI's checks)
     with:
+      # The same values as ci.yml (scripts/check-drift.sh compares them); CI's macos-check,
+      # aarch64 and aarch64-check are check-macos, aarch64-linux and check-aarch64 here.
+      clippy-darwin: true
       pi-tests: "tests/*.test.mjs"
       audit: "cargo-audit"
       macos-test: true
+      macos-test-args: "-- --show-output"
       check-macos: "scripts/check-macos-binary.sh {bin}"
       release-notes: true
