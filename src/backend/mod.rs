@@ -202,8 +202,8 @@ pub(crate) fn snapshots_from_listing<'a>(
         .collect()
 }
 
-/// Helpers shared by the backends' tests.
-#[cfg(test)]
+/// Helpers shared by the Linux backends' tests.
+#[cfg(all(test, not(target_os = "macos")))]
 pub(crate) mod testing {
     use super::{WindowClass, WindowId};
 

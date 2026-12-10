@@ -532,6 +532,13 @@ mod tests {
         )
     }
 
+    /// A watcher over `backend` painting into a fresh recorder.
+    fn watched_by_recorder(backend: &Arc<FakeBackend>) -> (Arc<RecordingPainter>, Watcher) {
+        let painter = Arc::new(RecordingPainter::default());
+        let w = watcher(backend, &painter);
+        (painter, w)
+    }
+
     /// Lets the poller run for `d` of (paused) tokio time.
     async fn run_for(d: Duration) {
         tokio::time::sleep(d).await;
@@ -540,8 +547,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn nothing_is_called_while_no_key_is_tracked() {
         let backend = FakeBackend::new(vec![windows(&[], None)]);
-        let painter = Arc::new(RecordingPainter::default());
-        let w = watcher(&backend, &painter);
+        let (_, w) = watched_by_recorder(&backend);
         run_for(INTERVAL * 10).await;
         assert!(backend.calls().is_empty());
         // Tracking then untracking before the poller runs leaves it idle too.
@@ -557,8 +563,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn one_call_per_tick_whatever_the_number_of_keys() {
         let backend = FakeBackend::new(vec![windows(&[("konsole", &["w1"])], None)]);
-        let painter = Arc::new(RecordingPainter::default());
-        let w = watcher(&backend, &painter);
+        let (_, w) = watched_by_recorder(&backend);
         w.track("k1", vec![class("konsole")], icon());
         w.track("k2", vec![class("konsole")], icon());
         w.track(
@@ -582,8 +587,7 @@ mod tests {
             windows(&[("konsole", &["w1"])], None),
             windows(&[("konsole", &["w1"])], Some("w1")),
         ]);
-        let painter = Arc::new(RecordingPainter::default());
-        let w = watcher(&backend, &painter);
+        let (painter, w) = watched_by_recorder(&backend);
         w.track("k1", vec![class("konsole")], icon());
         run_for(INTERVAL * 4).await;
         let paints = painter.paints();
@@ -600,8 +604,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn re_tracking_a_key_repaints_it_on_the_next_tick() {
         let backend = FakeBackend::new(vec![windows(&[], None)]);
-        let painter = Arc::new(RecordingPainter::default());
-        let w = watcher(&backend, &painter);
+        let (painter, w) = watched_by_recorder(&backend);
         w.track("k1", vec![class("konsole")], icon());
         run_for(INTERVAL * 2).await;
         assert_eq!(painter.paints().len(), 1);
@@ -618,8 +621,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_hung_tick_is_abandoned_and_the_next_one_runs() {
         let backend = FakeBackend::new(vec![Reply::Hang, windows(&[("konsole", &["w1"])], None)]);
-        let painter = Arc::new(RecordingPainter::default());
-        let w = watcher(&backend, &painter);
+        let (painter, w) = watched_by_recorder(&backend);
         w.track("k1", vec![class("konsole")], icon());
         run_for(TICK_TIMEOUT - Duration::from_millis(10)).await;
         assert_eq!(backend.calls().len(), 1);
@@ -635,8 +637,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_failed_tick_paints_nothing_and_the_poller_keeps_going() {
         let backend = FakeBackend::new(vec![Reply::Fail, windows(&[], None)]);
-        let painter = Arc::new(RecordingPainter::default());
-        let w = watcher(&backend, &painter);
+        let (painter, w) = watched_by_recorder(&backend);
         w.track("k1", vec![class("konsole")], icon());
         run_for(Duration::from_millis(10)).await;
         assert!(painter.paints().is_empty());
@@ -650,8 +651,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_poller_goes_idle_when_the_last_key_disappears() {
         let backend = FakeBackend::new(vec![windows(&[], None)]);
-        let painter = Arc::new(RecordingPainter::default());
-        let w = watcher(&backend, &painter);
+        let (_, w) = watched_by_recorder(&backend);
         w.track("k1", vec![class("konsole")], icon());
         w.track("k2", vec![class("code")], icon());
         run_for(INTERVAL * 2).await;
@@ -673,8 +673,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_key_with_an_id_fallback_follows_it_when_its_class_has_no_window() {
         let backend = FakeBackend::new(vec![windows(&[("chrome-x-Default", &["w9"])], Some("w9"))]);
-        let painter = Arc::new(RecordingPainter::default());
-        let w = watcher(&backend, &painter);
+        let (painter, w) = watched_by_recorder(&backend);
         w.track(
             "k1",
             vec![class("crx_x"), class("chrome-x-Default")],
@@ -701,8 +700,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_key_untracked_while_its_paint_waits_is_not_painted() {
         let backend = FakeBackend::new(vec![windows(&[("konsole", &["w1"])], None)]);
-        let painter = Arc::new(RecordingPainter::default());
-        let w = watcher(&backend, &painter);
+        let (painter, w) = watched_by_recorder(&backend);
         // `apply_visuals` holds the paint lock while it paints the plain
         // icon and untracks the key (its option was turned off).
         let guard = w.paint_guard().await;
