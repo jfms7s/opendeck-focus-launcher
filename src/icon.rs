@@ -149,10 +149,17 @@ fn gsettings_icon_theme() -> Option<String> {
         ),
         GSETTINGS_TIMEOUT,
     )?;
+    gsettings_theme(&output)
+}
+
+/// The theme name in `gsettings get ... icon-theme` output (`'Breeze'`),
+/// or `None` when it failed or printed nothing.
+#[cfg(not(target_os = "macos"))]
+fn gsettings_theme(output: &std::process::Output) -> Option<String> {
     if !output.status.success() {
         return None;
     }
-    let theme = String::from_utf8(output.stdout).ok()?;
+    let theme = std::str::from_utf8(&output.stdout).ok()?;
     let theme = theme.trim().trim_matches('\'');
     (!theme.is_empty()).then(|| theme.to_string())
 }
@@ -165,19 +172,31 @@ fn detect_icon_theme() -> String {
     let config_home = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-    if let Some(theme) = config_home
-        .and_then(|dir| std::fs::read_to_string(dir.join("kdeglobals")).ok())
-        .and_then(|contents| kde_icon_theme(&contents))
-    {
-        return theme;
-    }
-    if let Some(theme) = gsettings_icon_theme() {
-        return theme;
-    }
-    let on_kde = crate::backend::select::desktop_is(
+    let kdeglobals =
+        config_home.and_then(|dir| std::fs::read_to_string(dir.join("kdeglobals")).ok());
+    choose_icon_theme(
+        kdeglobals.as_deref(),
+        gsettings_icon_theme,
         std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref(),
-        "kde",
-    );
+    )
+}
+
+/// `detect_icon_theme`'s choice from the kdeglobals contents, the GNOME
+/// setting (asked only when kdeglobals names no theme) and
+/// `XDG_CURRENT_DESKTOP`.
+#[cfg(not(target_os = "macos"))]
+fn choose_icon_theme(
+    kdeglobals: Option<&str>,
+    gsettings: impl FnOnce() -> Option<String>,
+    current_desktop: Option<&str>,
+) -> String {
+    if let Some(theme) = kdeglobals.and_then(kde_icon_theme) {
+        return theme;
+    }
+    if let Some(theme) = gsettings() {
+        return theme;
+    }
+    let on_kde = crate::backend::select::desktop_is(current_desktop, "kde");
     if on_kde { "breeze" } else { "hicolor" }.to_string()
 }
 
@@ -295,7 +314,7 @@ impl IconCache {
         Self::with_loader(load_icon)
     }
 
-    fn with_loader(loader: fn(&str) -> Result<String, IconError>) -> Self {
+    pub(crate) fn with_loader(loader: fn(&str) -> Result<String, IconError>) -> Self {
         Self {
             entries: Mutex::new(HashMap::new()),
             loader,
@@ -672,5 +691,74 @@ mod gsettings_tests {
             )
             .is_none()
         );
+    }
+
+    fn exited(code: i32, stdout: &str) -> std::process::Output {
+        use std::os::unix::process::ExitStatusExt;
+        std::process::Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_gsettings_theme_is_unquoted_and_only_from_a_clean_exit() {
+        assert_eq!(
+            gsettings_theme(&exited(0, "'Breeze'\n")),
+            Some("Breeze".into())
+        );
+        assert_eq!(gsettings_theme(&exited(0, "''\n")), None);
+        assert_eq!(gsettings_theme(&exited(1, "'Breeze'\n")), None);
+    }
+
+    #[test]
+    fn kdes_theme_wins_without_asking_gnome() {
+        let theme = choose_icon_theme(
+            Some("[Icons]\nTheme=Papirus\n"),
+            || panic!("gsettings must not run"),
+            Some("KDE"),
+        );
+        assert_eq!(theme, "Papirus");
+    }
+
+    #[test]
+    fn gnomes_theme_is_next() {
+        let theme = choose_icon_theme(
+            Some("[General]\nfoo=bar\n"),
+            || Some("Adwaita".into()),
+            Some("KDE"),
+        );
+        assert_eq!(theme, "Adwaita");
+        assert_eq!(
+            choose_icon_theme(None, || Some("Yaru".into()), None),
+            "Yaru"
+        );
+    }
+
+    #[test]
+    fn with_no_setting_plasma_gets_breeze_and_others_hicolor() {
+        assert_eq!(choose_icon_theme(None, || None, Some("KDE")), "breeze");
+        assert_eq!(choose_icon_theme(None, || None, Some("GNOME")), "hicolor");
+        assert_eq!(choose_icon_theme(None, || None, None), "hicolor");
+    }
+
+    #[test]
+    fn an_unknown_icon_name_is_not_found() {
+        let err = resolve_icon_path("opendeck-focus-launcher-no-such-icon-x7q").unwrap_err();
+        assert!(matches!(err, IconError::NotFound(_)), "{err:?}");
+    }
+
+    #[test]
+    fn an_absolute_icon_path_loads_as_a_data_uri() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("icon.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nfake").unwrap();
+        let uri = load_icon(png.to_str().unwrap()).unwrap();
+        assert!(uri.starts_with("data:image/png;base64,"), "{uri}");
+        assert!(matches!(
+            load_icon("/opendeck-focus-launcher/no/such/icon.png"),
+            Err(IconError::Read(..))
+        ));
     }
 }

@@ -54,94 +54,88 @@ pub struct Report {
 }
 
 pub fn report_for(outcome: &RunOutcome) -> Report {
-    let (severity, alert, message) = match outcome {
-        RunOutcome::NoAppSelected => (
-            Severity::Warn,
-            false,
-            "no app selected for this key".to_string(),
-        ),
-        RunOutcome::AppNotFound(id) => (
-            Severity::Error,
-            true,
-            format!("the app selected for this key ({id:?}) is not installed"),
-        ),
-        RunOutcome::InvalidClass(msg) => (
-            Severity::Error,
-            true,
-            format!("invalid window class: {msg}"),
-        ),
-        RunOutcome::BackendUnavailable(msg) => (
-            Severity::Error,
-            true,
-            format!("window backend unavailable: {msg}"),
-        ),
-        RunOutcome::ListWindowsFailed(msg) => (
-            Severity::Error,
-            true,
-            format!("could not list windows: {msg}"),
-        ),
-        RunOutcome::LaunchPending => (
-            Severity::Info,
-            false,
-            "app is still starting; not launching it again".to_string(),
-        ),
-        // Only the program and a count: the arguments can hold user-typed
-        // overrides (tokens, passwords), and the plugin log ends up in bug reports.
-        RunOutcome::Launched(argv) => (
-            Severity::Info,
-            false,
-            format!(
-                "launched {:?} with {} argument(s)",
-                argv.first().map(String::as_str).unwrap_or(""),
-                argv.len().saturating_sub(1)
-            ),
-        ),
-        RunOutcome::LaunchFailed(msg) => (
-            Severity::Error,
-            true,
-            format!("failed to launch app: {msg}"),
-        ),
-        RunOutcome::Activated(id) => (Severity::Info, false, format!("activated window {id}")),
-        RunOutcome::ActivateFailed(id, msg) => (
-            Severity::Error,
-            true,
-            format!("failed to activate window {id}: {msg}"),
-        ),
-        RunOutcome::Minimized(id) => (Severity::Info, false, format!("minimized window {id}")),
-        RunOutcome::MinimizeFailed(id, msg) => (
-            Severity::Error,
-            true,
-            format!("failed to minimize window {id}: {msg}"),
-        ),
-        RunOutcome::NoOp => (Severity::Info, false, "nothing to do".to_string()),
-        RunOutcome::ClosedAll(ids) => (
-            Severity::Info,
-            false,
-            format!("closed {} window(s) {ids:?}", ids.len()),
-        ),
-        RunOutcome::CloseFailed(failures) => (
-            Severity::Error,
-            true,
-            format!(
-                "failed to close {} window(s): {}",
-                failures.len(),
-                failures
-                    .iter()
-                    .map(|(id, msg)| format!("{id}: {msg}"))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            ),
-        ),
-        RunOutcome::NoBackend => (
-            Severity::Error,
-            true,
-            "no supported window backend for this desktop session; taking no action".to_string(),
-        ),
+    use RunOutcome as O;
+    let (severity, message) = match outcome {
+        O::NoAppSelected => (Severity::Warn, "no app selected for this key".to_string()),
+        O::LaunchPending
+        | O::Launched(_)
+        | O::Activated(_)
+        | O::Minimized(_)
+        | O::NoOp
+        | O::ClosedAll(_) => (Severity::Info, status_message(outcome)),
+        O::AppNotFound(_)
+        | O::InvalidClass(_)
+        | O::BackendUnavailable(_)
+        | O::ListWindowsFailed(_)
+        | O::NoBackend => (Severity::Error, target_failure_message(outcome)),
+        O::LaunchFailed(_) | O::ActivateFailed(..) | O::MinimizeFailed(..) | O::CloseFailed(_) => {
+            (Severity::Error, action_failure_message(outcome))
+        }
     };
     Report {
         severity,
-        alert,
+        alert: severity == Severity::Error,
         message,
+    }
+}
+
+/// The log line for an outcome that did what the press asked (or rightly
+/// nothing). `report_for` sends only those outcomes here.
+fn status_message(outcome: &RunOutcome) -> String {
+    match outcome {
+        RunOutcome::LaunchPending => "app is still starting; not launching it again".to_string(),
+        // Only the program and a count: the arguments can hold user-typed
+        // overrides (tokens, passwords), and the plugin log ends up in bug reports.
+        RunOutcome::Launched(argv) => format!(
+            "launched {:?} with {} argument(s)",
+            argv.first().map(String::as_str).unwrap_or(""),
+            argv.len().saturating_sub(1)
+        ),
+        RunOutcome::Activated(id) => format!("activated window {id}"),
+        RunOutcome::Minimized(id) => format!("minimized window {id}"),
+        RunOutcome::NoOp => "nothing to do".to_string(),
+        RunOutcome::ClosedAll(ids) => format!("closed {} window(s) {ids:?}", ids.len()),
+        // Not reached: the other outcomes have their own wording.
+        other => format!("{other:?}"),
+    }
+}
+
+/// The log line for a press that could not find its app, class or windows.
+/// `report_for` sends only those outcomes here.
+fn target_failure_message(outcome: &RunOutcome) -> String {
+    match outcome {
+        RunOutcome::AppNotFound(id) => {
+            format!("the app selected for this key ({id:?}) is not installed")
+        }
+        RunOutcome::InvalidClass(msg) => format!("invalid window class: {msg}"),
+        RunOutcome::BackendUnavailable(msg) => format!("window backend unavailable: {msg}"),
+        RunOutcome::ListWindowsFailed(msg) => format!("could not list windows: {msg}"),
+        RunOutcome::NoBackend => {
+            "no supported window backend for this desktop session; taking no action".to_string()
+        }
+        // Not reached: the other outcomes have their own wording.
+        other => format!("{other:?}"),
+    }
+}
+
+/// The log line for a press whose launch, activate, minimize or close
+/// failed. `report_for` sends only those outcomes here.
+fn action_failure_message(outcome: &RunOutcome) -> String {
+    match outcome {
+        RunOutcome::LaunchFailed(msg) => format!("failed to launch app: {msg}"),
+        RunOutcome::ActivateFailed(id, msg) => format!("failed to activate window {id}: {msg}"),
+        RunOutcome::MinimizeFailed(id, msg) => format!("failed to minimize window {id}: {msg}"),
+        RunOutcome::CloseFailed(failures) => format!(
+            "failed to close {} window(s): {}",
+            failures.len(),
+            failures
+                .iter()
+                .map(|(id, msg)| format!("{id}: {msg}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
+        // Not reached: the other outcomes have their own wording.
+        other => format!("{other:?}"),
     }
 }
 
@@ -226,36 +220,9 @@ async fn target_snapshot<'a>(
     settings: &FocusOrLaunchSettings,
     apps: &'a [AppEntry],
 ) -> Result<Target<'a>, RunOutcome> {
-    let Some(app_id) = settings.app_id() else {
-        return Err(RunOutcome::NoAppSelected);
-    };
-    let entry =
-        find_app(settings, apps).ok_or_else(|| RunOutcome::AppNotFound(app_id.to_string()))?;
-    let class = WindowClass::parse(resolve_class(settings, entry))
-        .map_err(|e| RunOutcome::InvalidClass(format!("{}: {e}", entry.id)))?;
-
-    let mut snapshot = backend.snapshot(&class).await.map_err(backend_failure)?;
-    let mut matched_class = class;
-    if snapshot.windows.is_empty()
-        && let Some(fallback) = id_fallback_class(settings, entry)
-    {
-        match WindowClass::parse(fallback) {
-            Err(e) => log::debug!("{}: id fallback {fallback:?} skipped: {e}", entry.id),
-            Ok(fallback) => {
-                let retry = backend.snapshot(&fallback).await.map_err(|e| {
-                    log::warn!(
-                        "{}: retry with the desktop id {fallback} failed: {e}",
-                        entry.id
-                    );
-                    backend_failure(e)
-                })?;
-                if !retry.windows.is_empty() {
-                    snapshot = retry;
-                    matched_class = fallback;
-                }
-            }
-        }
-    }
+    let (entry, class) = target_class(settings, apps)?;
+    let (mut snapshot, matched_class) =
+        snapshot_with_fallback(backend, settings, entry, class).await?;
     log::info!(
         "{}: class {matched_class} matched {} window(s) {:?}, focused {:?}",
         entry.id,
@@ -279,6 +246,58 @@ async fn target_snapshot<'a>(
         snapshot,
         guard_key,
     })
+}
+
+/// The key's app and the window class it resolves to.
+fn target_class<'a>(
+    settings: &FocusOrLaunchSettings,
+    apps: &'a [AppEntry],
+) -> Result<(&'a AppEntry, WindowClass), RunOutcome> {
+    let Some(app_id) = settings.app_id() else {
+        return Err(RunOutcome::NoAppSelected);
+    };
+    let entry =
+        find_app(settings, apps).ok_or_else(|| RunOutcome::AppNotFound(app_id.to_string()))?;
+    let class = WindowClass::parse(resolve_class(settings, entry))
+        .map_err(|e| RunOutcome::InvalidClass(format!("{}: {e}", entry.id)))?;
+    Ok((entry, class))
+}
+
+/// Snapshots `class`'s windows; when it has none, retries with the entry
+/// id (see `id_fallback_class`) and keeps that result if it found any.
+/// Returns the snapshot and the class that produced it.
+async fn snapshot_with_fallback(
+    backend: &dyn WindowBackend,
+    settings: &FocusOrLaunchSettings,
+    entry: &AppEntry,
+    class: WindowClass,
+) -> Result<(WindowSnapshot, WindowClass), RunOutcome> {
+    let snapshot = backend.snapshot(&class).await.map_err(backend_failure)?;
+    if !snapshot.windows.is_empty() {
+        return Ok((snapshot, class));
+    }
+    let Some(fallback) = id_fallback_class(settings, entry) else {
+        return Ok((snapshot, class));
+    };
+    let fallback = match WindowClass::parse(fallback) {
+        Ok(fallback) => fallback,
+        Err(e) => {
+            log::debug!("{}: id fallback {fallback:?} skipped: {e}", entry.id);
+            return Ok((snapshot, class));
+        }
+    };
+    let retry = backend.snapshot(&fallback).await.map_err(|e| {
+        log::warn!(
+            "{}: retry with the desktop id {fallback} failed: {e}",
+            entry.id
+        );
+        backend_failure(e)
+    })?;
+    if retry.windows.is_empty() {
+        Ok((snapshot, class))
+    } else {
+        Ok((retry, fallback))
+    }
 }
 
 /// Set once the "can't scope by desktop" warning has been logged.
@@ -468,7 +487,17 @@ pub async fn run(
         ctx.launches.clear(&guard_key);
     }
 
-    let decision = match intent {
+    let decision = decide_for(intent, &snapshot, settings);
+    dispatch(ctx, decision, settings, entry, &guard_key).await
+}
+
+/// What a press with `intent` should do about these windows.
+fn decide_for(
+    intent: Intent,
+    snapshot: &WindowSnapshot,
+    settings: &FocusOrLaunchSettings,
+) -> Decision {
+    match intent {
         Intent::FocusOrLaunch => decide(
             &snapshot.windows,
             snapshot.active.as_ref(),
@@ -477,10 +506,19 @@ pub async fn run(
         ),
         Intent::LaunchAnother => Decision::Launch,
         Intent::CloseAll => decide_close_all(&snapshot.windows),
-    };
+    }
+}
 
+/// Carries out a decision and reports what happened.
+async fn dispatch(
+    ctx: &Context<'_>,
+    decision: Decision,
+    settings: &FocusOrLaunchSettings,
+    entry: &AppEntry,
+    guard_key: &str,
+) -> RunOutcome {
     match decision {
-        Decision::Launch => launch(ctx, settings, entry, &guard_key).await,
+        Decision::Launch => launch(ctx, settings, entry, guard_key).await,
         Decision::Activate(id) => match ctx.backend.activate(&id).await {
             Ok(()) => RunOutcome::Activated(id),
             Err(e) => RunOutcome::ActivateFailed(id, e.to_string()),
@@ -1517,6 +1555,98 @@ mod tests {
             report_for(&RunOutcome::NoBackend).message,
             "no supported window backend for this desktop session; taking no action"
         );
+    }
+
+    #[test]
+    fn every_outcome_keeps_its_severity_and_log_line() {
+        let cases = [
+            (
+                RunOutcome::NoAppSelected,
+                Severity::Warn,
+                "no app selected for this key",
+            ),
+            (
+                RunOutcome::AppNotFound("a".into()),
+                Severity::Error,
+                "the app selected for this key (\"a\") is not installed",
+            ),
+            (
+                RunOutcome::InvalidClass("bad".into()),
+                Severity::Error,
+                "invalid window class: bad",
+            ),
+            (
+                RunOutcome::BackendUnavailable("gone".into()),
+                Severity::Error,
+                "window backend unavailable: gone",
+            ),
+            (
+                RunOutcome::ListWindowsFailed("boom".into()),
+                Severity::Error,
+                "could not list windows: boom",
+            ),
+            (
+                RunOutcome::LaunchPending,
+                Severity::Info,
+                "app is still starting; not launching it again",
+            ),
+            (
+                RunOutcome::Launched(vec!["x".into(), "a".into(), "b".into()]),
+                Severity::Info,
+                "launched \"x\" with 2 argument(s)",
+            ),
+            (
+                RunOutcome::Launched(vec![]),
+                Severity::Info,
+                "launched \"\" with 0 argument(s)",
+            ),
+            (
+                RunOutcome::LaunchFailed("nope".into()),
+                Severity::Error,
+                "failed to launch app: nope",
+            ),
+            (
+                RunOutcome::Activated(id("w1")),
+                Severity::Info,
+                "activated window w1",
+            ),
+            (
+                RunOutcome::ActivateFailed(id("w1"), "no".into()),
+                Severity::Error,
+                "failed to activate window w1: no",
+            ),
+            (
+                RunOutcome::Minimized(id("w1")),
+                Severity::Info,
+                "minimized window w1",
+            ),
+            (
+                RunOutcome::MinimizeFailed(id("w1"), "no".into()),
+                Severity::Error,
+                "failed to minimize window w1: no",
+            ),
+            (RunOutcome::NoOp, Severity::Info, "nothing to do"),
+            (
+                RunOutcome::ClosedAll(ids(&["w1", "w2"])),
+                Severity::Info,
+                "closed 2 window(s) [WindowId(\"w1\"), WindowId(\"w2\")]",
+            ),
+            (
+                RunOutcome::CloseFailed(vec![(id("w1"), "a".into()), (id("w2"), "b".into())]),
+                Severity::Error,
+                "failed to close 2 window(s): w1: a; w2: b",
+            ),
+            (
+                RunOutcome::NoBackend,
+                Severity::Error,
+                "no supported window backend for this desktop session; taking no action",
+            ),
+        ];
+        for (outcome, severity, message) in &cases {
+            let report = report_for(outcome);
+            assert_eq!(report.severity, *severity, "{outcome:?}");
+            assert_eq!(report.message, *message, "{outcome:?}");
+        }
     }
 
     #[test]

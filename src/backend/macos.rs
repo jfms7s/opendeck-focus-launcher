@@ -370,6 +370,24 @@ mod tests {
         }
     }
 
+    /// Lists `class`'s windows every 250 ms until there are some, the
+    /// backend is unavailable, or 10 s pass; returns the last answer.
+    async fn windows_or_refusal(
+        backend: &Arc<MacAccessibilityBackend>,
+        class: &WindowClass,
+    ) -> Result<Vec<WindowId>, BackendError> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let result = backend.list_windows(class).await;
+            match &result {
+                Ok(windows) if !windows.is_empty() => return result,
+                Err(BackendError::Unavailable(_)) => return result,
+                _ if std::time::Instant::now() >= deadline => return result,
+                _ => tokio::time::sleep(std::time::Duration::from_millis(250)).await,
+            }
+        }
+    }
+
     /// Runs on the macOS CI runner against a real running app. With the
     /// Accessibility permission this walks the AX path (`standard_windows`,
     /// `_AXUIElementGetWindow`, `ordered`); without it, `pids()` still has to
@@ -385,17 +403,7 @@ mod tests {
         assert!(opened.success(), "open -g -b {CALCULATOR}: {opened}");
         let backend = Arc::new(MacAccessibilityBackend::default());
         let class = WindowClass::parse(CALCULATOR).unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let last = loop {
-            let result = backend.list_windows(&class).await;
-            match &result {
-                Ok(windows) if !windows.is_empty() => break result,
-                Err(BackendError::Unavailable(_)) => break result,
-                _ if std::time::Instant::now() >= deadline => break result,
-                _ => tokio::time::sleep(std::time::Duration::from_millis(250)).await,
-            }
-        };
-        match last {
+        match windows_or_refusal(&backend, &class).await {
             Ok(windows) if !windows.is_empty() => {
                 println!(
                     "AX path ran: Calculator has {} window(s): {windows:?}",

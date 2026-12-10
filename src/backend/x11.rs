@@ -1,14 +1,32 @@
 //! Generic X11 backend: `wmctrl` for listing/activating/closing, `xdotool`
 //! for the focused window and minimizing.
 
-use super::process::{check_status, run};
+use super::process::{HostRunner, ToolRunner, check_status};
 use super::{
     BackendError, WindowBackend, WindowClass, WindowId, WindowSnapshot, snapshots_from_listing,
 };
 use async_trait::async_trait;
 use std::collections::HashMap;
 
-pub struct X11Backend;
+pub struct X11Backend {
+    tools: Box<dyn ToolRunner>,
+}
+
+impl X11Backend {
+    pub fn new() -> Self {
+        Self::with_runner(Box::new(HostRunner))
+    }
+
+    fn with_runner(tools: Box<dyn ToolRunner>) -> Self {
+        Self { tools }
+    }
+}
+
+impl Default for X11Backend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// The canonical X11 id form shared by both tools' output: `0x%08x`, which
 /// is what `wmctrl -l` prints.
@@ -175,7 +193,7 @@ impl WindowBackend for X11Backend {
             );
             return Ok(Vec::new());
         }
-        let output = run("wmctrl", &["-l", "-x"]).await?;
+        let output = self.tools.run("wmctrl", &["-l", "-x"]).await?;
         check_status(&output, "wmctrl -l -x")?;
         Ok(parse_wmctrl_list(
             &String::from_utf8_lossy(&output.stdout),
@@ -184,28 +202,31 @@ impl WindowBackend for X11Backend {
     }
 
     async fn activate(&self, id: &WindowId) -> Result<(), BackendError> {
-        let output = run("wmctrl", &["-i", "-a", id.as_str()]).await?;
+        let output = self.tools.run("wmctrl", &["-i", "-a", id.as_str()]).await?;
         check_status(&output, "wmctrl -i -a")
     }
 
     async fn minimize(&self, id: &WindowId) -> Result<(), BackendError> {
-        let output = run("xdotool", &["windowminimize", id.as_str()]).await?;
+        let output = self
+            .tools
+            .run("xdotool", &["windowminimize", id.as_str()])
+            .await?;
         check_status(&output, "xdotool windowminimize")
     }
 
     async fn close(&self, id: &WindowId) -> Result<(), BackendError> {
-        let output = run("wmctrl", &["-i", "-c", id.as_str()]).await?;
+        let output = self.tools.run("wmctrl", &["-i", "-c", id.as_str()]).await?;
         check_status(&output, "wmctrl -i -c")
     }
 
     async fn active_window(&self) -> Result<Option<WindowId>, BackendError> {
-        let output = run("xdotool", &["getactivewindow"]).await?;
+        let output = self.tools.run("xdotool", &["getactivewindow"]).await?;
         check_status(&output, "xdotool getactivewindow")?;
         parse_xdotool_active_window(&String::from_utf8_lossy(&output.stdout))
     }
 
     async fn open_window_classes(&self) -> Result<Vec<String>, BackendError> {
-        let output = run("wmctrl", &["-l", "-x"]).await?;
+        let output = self.tools.run("wmctrl", &["-l", "-x"]).await?;
         check_status(&output, "wmctrl -l -x")?;
         Ok(parse_wmctrl_classes(&String::from_utf8_lossy(
             &output.stdout,
@@ -221,7 +242,7 @@ impl WindowBackend for X11Backend {
         if classes.is_empty() {
             return Ok(Vec::new());
         }
-        let output = run("wmctrl", &["-l", "-x"]).await?;
+        let output = self.tools.run("wmctrl", &["-l", "-x"]).await?;
         check_status(&output, "wmctrl -l -x")?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let mut snapshots = snapshots_from_wmctrl(&stdout, classes);
@@ -236,7 +257,7 @@ impl WindowBackend for X11Backend {
 
     /// One more `wmctrl -l -x`; a window that has gone since gets `""`.
     async fn window_titles(&self, ids: &[WindowId]) -> Result<Option<Vec<String>>, BackendError> {
-        let output = run("wmctrl", &["-l", "-x"]).await?;
+        let output = self.tools.run("wmctrl", &["-l", "-x"]).await?;
         check_status(&output, "wmctrl -l -x")?;
         let mut titles = parse_wmctrl_titles(&String::from_utf8_lossy(&output.stdout));
         Ok(Some(
@@ -269,6 +290,7 @@ pub(super) fn near_miss_probe(window_class: &str, wanted: &WindowClass) -> bool 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::testing::{class, ids};
 
     // Captured from `wmctrl -l -x` on KDE Plasma 6 Wayland (XWayland
     // clients); hostname redacted to `myhost`. Both WM_CLASS halves of the
@@ -318,14 +340,6 @@ mod tests {
         assert_eq!(offered_class("kate"), Some("kate"));
         assert_eq!(offered_class("a.b.c"), Some("c"));
         assert_eq!(offered_class("N/A"), None);
-    }
-
-    fn class(s: &str) -> WindowClass {
-        WindowClass::parse(s).unwrap()
-    }
-
-    fn ids(list: &[&str]) -> Vec<WindowId> {
-        list.iter().map(|s| WindowId::new(*s)).collect()
     }
 
     #[test]
@@ -381,7 +395,10 @@ mod tests {
     #[tokio::test]
     async fn list_windows_skips_wmctrl_for_a_spaced_class() {
         // Returns before running wmctrl, so this passes without it installed.
-        let windows = X11Backend.list_windows(&class("ELDEN RING")).await.unwrap();
+        let windows = X11Backend::new()
+            .list_windows(&class("ELDEN RING"))
+            .await
+            .unwrap();
         assert!(windows.is_empty());
     }
 
@@ -444,5 +461,135 @@ mod tests {
             parse_xdotool_active_window("0x0\n"),
             Err(BackendError::CommandFailed(_))
         ));
+    }
+
+    mod with_scripted_tools {
+        use super::super::*;
+        use crate::backend::process::scripted::{ScriptedRunner, exit, ok};
+        use crate::backend::testing::class;
+
+        const WMCTRL: &str = include_str!("../../tests/fixtures/wmctrl-l-x.stdout");
+        const CLAUDE: &str = "0x01800004";
+        const BRIDGE: &str = "0x01200008";
+
+        fn backend(runner: &ScriptedRunner) -> X11Backend {
+            X11Backend::with_runner(Box::new(runner.clone()))
+        }
+
+        #[tokio::test]
+        async fn list_windows_reads_one_wmctrl_listing() {
+            let runner = ScriptedRunner::new([ok(WMCTRL)]);
+            let windows = backend(&runner)
+                .list_windows(&class("com.anthropic.Claude"))
+                .await
+                .unwrap();
+            assert_eq!(windows, [WindowId::new(CLAUDE)]);
+            assert_eq!(runner.calls(), ["wmctrl -l -x"]);
+        }
+
+        #[tokio::test]
+        async fn a_class_with_a_space_matches_nothing_and_runs_nothing() {
+            let runner = ScriptedRunner::new([]);
+            let windows = backend(&runner)
+                .list_windows(&class("ELDEN RING"))
+                .await
+                .unwrap();
+            assert!(windows.is_empty());
+            assert!(runner.calls().is_empty());
+        }
+
+        #[tokio::test]
+        async fn window_actions_use_wmctrl_and_xdotool_with_the_id() {
+            let runner = ScriptedRunner::new([ok(""), ok(""), ok("")]);
+            let x11 = backend(&runner);
+            let id = WindowId::new(CLAUDE);
+            x11.activate(&id).await.unwrap();
+            x11.minimize(&id).await.unwrap();
+            x11.close(&id).await.unwrap();
+            assert_eq!(
+                runner.calls(),
+                [
+                    format!("wmctrl -i -a {CLAUDE}"),
+                    format!("xdotool windowminimize {CLAUDE}"),
+                    format!("wmctrl -i -c {CLAUDE}"),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_failed_tool_run_is_an_error() {
+            let runner = ScriptedRunner::new([exit(1, "", "BadWindow")]);
+            let err = backend(&runner)
+                .close(&WindowId::new(CLAUDE))
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("BadWindow"), "{err}");
+        }
+
+        #[tokio::test]
+        async fn active_window_converts_xdotools_decimal_id() {
+            let runner = ScriptedRunner::new([ok("25165828\n")]);
+            assert_eq!(
+                backend(&runner).active_window().await.unwrap(),
+                Some(WindowId::new(CLAUDE))
+            );
+            assert_eq!(runner.calls(), ["xdotool getactivewindow"]);
+        }
+
+        #[tokio::test]
+        async fn open_window_classes_reads_the_listing() {
+            let runner = ScriptedRunner::new([ok(WMCTRL)]);
+            let classes = backend(&runner).open_window_classes().await.unwrap();
+            assert_eq!(classes.len(), 2, "{classes:?}");
+        }
+
+        #[tokio::test]
+        async fn window_titles_reads_each_title_and_blanks_a_gone_window() {
+            let runner = ScriptedRunner::new([ok(WMCTRL)]);
+            let titles = backend(&runner)
+                .window_titles(&[WindowId::new(CLAUDE), WindowId::new("0x0badbeef")])
+                .await
+                .unwrap();
+            assert_eq!(titles, Some(vec!["Claude".to_string(), String::new()]));
+        }
+
+        #[tokio::test]
+        async fn snapshot_many_lists_once_and_reads_focus_once() {
+            let runner = ScriptedRunner::new([ok(WMCTRL), ok("18874376\n")]);
+            let snapshots = backend(&runner)
+                .snapshot_many(&[class("com.anthropic.Claude"), class("nope")])
+                .await
+                .unwrap();
+            assert_eq!(snapshots[0].windows, [WindowId::new(CLAUDE)]);
+            assert!(snapshots[1].windows.is_empty());
+            assert!(
+                snapshots
+                    .iter()
+                    .all(|s| s.active == Some(WindowId::new(BRIDGE))),
+                "{snapshots:?}"
+            );
+            assert_eq!(runner.calls(), ["wmctrl -l -x", "xdotool getactivewindow"]);
+        }
+
+        #[tokio::test]
+        async fn snapshot_many_skips_the_focus_read_with_no_window_or_no_class() {
+            let runner = ScriptedRunner::new([ok(WMCTRL)]);
+            let x11 = backend(&runner);
+            assert!(x11.snapshot_many(&[]).await.unwrap().is_empty());
+            let snapshots = x11.snapshot_many(&[class("nope")]).await.unwrap();
+            assert_eq!(snapshots, [WindowSnapshot::default()]);
+            assert_eq!(runner.calls(), ["wmctrl -l -x"]);
+        }
+
+        #[tokio::test]
+        async fn snapshot_many_fails_on_a_failed_focus_read() {
+            let runner = ScriptedRunner::new([ok(WMCTRL), exit(1, "", "no display")]);
+            assert!(
+                backend(&runner)
+                    .snapshot_many(&[class("com.anthropic.Claude")])
+                    .await
+                    .is_err()
+            );
+        }
     }
 }

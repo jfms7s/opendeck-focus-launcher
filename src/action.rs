@@ -125,6 +125,46 @@ fn release_intent(
     intent_for(gesture, settings.hold_action())
 }
 
+/// What the adapter does to a key. A seam so tests can record the calls:
+/// `openaction::Instance` has no public constructor.
+#[async_trait]
+trait Key: Send + Sync {
+    fn instance_id(&self) -> &str;
+    async fn set_title(&self, title: Option<String>) -> OpenActionResult<()>;
+    async fn set_image(&self, image: Option<String>) -> OpenActionResult<()>;
+    async fn show_alert(&self) -> OpenActionResult<()>;
+    async fn send_to_property_inspector(&self, message: serde_json::Value) -> OpenActionResult<()>;
+}
+
+#[async_trait]
+impl Key for Instance {
+    fn instance_id(&self) -> &str {
+        &self.instance_id
+    }
+
+    async fn set_title(&self, title: Option<String>) -> OpenActionResult<()> {
+        Instance::set_title(self, title, None).await
+    }
+
+    async fn set_image(&self, image: Option<String>) -> OpenActionResult<()> {
+        Instance::set_image(self, image, None).await
+    }
+
+    async fn show_alert(&self) -> OpenActionResult<()> {
+        Instance::show_alert(self).await
+    }
+
+    async fn send_to_property_inspector(&self, message: serde_json::Value) -> OpenActionResult<()> {
+        Instance::send_to_property_inspector(self, message).await
+    }
+}
+
+/// Sends `message` to the key's property inspector.
+async fn send_to_pi<K: Key>(key: &K, message: &impl Serialize) -> OpenActionResult<()> {
+    key.send_to_property_inspector(serde_json::to_value(message)?)
+        .await
+}
+
 pub struct FocusOrLaunchAction {
     /// `None` when no backend fits this desktop session (see
     /// `select_backend`); every press then alerts instead of guessing.
@@ -158,12 +198,28 @@ impl FocusOrLaunchAction {
                 Watcher::new(Arc::clone(backend), Arc::new(crate::watch::DeckPainter))
             })
         };
+        Self::from_parts(
+            backend,
+            watcher,
+            Box::new(SystemLauncher),
+            AppCatalog::system(),
+            IconCache::new(),
+        )
+    }
+
+    fn from_parts(
+        backend: Option<Arc<dyn WindowBackend>>,
+        watcher: Option<Watcher>,
+        launcher: Box<dyn Launcher>,
+        catalog: AppCatalog,
+        icons: IconCache,
+    ) -> Self {
         Self {
             backend,
             watcher,
-            launcher: Box::new(SystemLauncher),
-            catalog: AppCatalog::system(),
-            icons: IconCache::new(),
+            launcher,
+            catalog,
+            icons,
             launches: LaunchGuard::default(),
             pressed_at: Mutex::new(HashMap::new()),
             pi_open: Mutex::new(HashSet::new()),
@@ -186,9 +242,9 @@ impl FocusOrLaunchAction {
     /// Sends the property inspector how many windows a press would see now
     /// and, with `with_classes` (the PI just opened), every open window's
     /// class for the picker.
-    async fn send_window_count_to_pi(
+    async fn send_window_count_to_pi<K: Key>(
         &self,
-        instance: &Instance,
+        key: &K,
         settings: &FocusOrLaunchSettings,
         apps: &[AppEntry],
         with_classes: bool,
@@ -207,7 +263,7 @@ impl FocusOrLaunchAction {
             });
             message.window_classes = Some(pi_classes(classes));
         }
-        instance.send_to_property_inspector(&message).await
+        send_to_pi(key, &message).await
     }
 
     fn pressed_at(&self) -> std::sync::MutexGuard<'_, HashMap<String, Instant>> {
@@ -218,24 +274,20 @@ impl FocusOrLaunchAction {
 
     /// Sends the installed-apps list to the property inspector. Only called
     /// when a PI is actually open.
-    async fn send_apps_to_pi(
-        &self,
-        instance: &Instance,
-        apps: &[AppEntry],
-    ) -> OpenActionResult<()> {
+    async fn send_apps_to_pi<K: Key>(&self, key: &K, apps: &[AppEntry]) -> OpenActionResult<()> {
         let payload = PiPayload {
             apps: apps.iter().map(PiApp::from).collect(),
         };
-        instance.send_to_property_inspector(&payload).await
+        send_to_pi(key, &payload).await
     }
 
     /// Sets the key's title and image from the selected app plus overrides.
     /// Whatever can't be shown falls back to OpenDeck's default (the
     /// manifest's image, no title), so a key never keeps the face of the app
     /// it showed before. A failed icon lookup is logged once, by the cache.
-    async fn apply_visuals(
+    async fn apply_visuals<K: Key>(
         &self,
-        instance: &Instance,
+        key: &K,
         settings: &FocusOrLaunchSettings,
         apps: &[AppEntry],
     ) -> OpenActionResult<()> {
@@ -245,7 +297,7 @@ impl FocusOrLaunchAction {
         {
             log::warn!("the app selected for a key ({id:?}) is not installed");
         }
-        instance.set_title(face.title, None).await?;
+        key.set_title(face.title.map(str::to_string)).await?;
         let uri = match face.icon {
             Some(icon) => self.icons.data_uri(icon).await,
             None => {
@@ -261,13 +313,10 @@ impl FocusOrLaunchAction {
             Some(watcher) => Some(watcher.paint_guard().await),
             None => None,
         };
-        match &uri {
-            Some(uri) => instance.set_image(Some(uri.as_ref()), None).await?,
-            None => instance.set_image(None::<String>, None).await?,
-        }
+        key.set_image(uri.as_ref().map(ToString::to_string)).await?;
         // After the plain icon is painted, so the poller's state paint
         // comes after it, never before.
-        self.follow(&instance.instance_id, settings, apps, uri);
+        self.follow(key.instance_id(), settings, apps, uri);
         Ok(())
     }
 
@@ -289,7 +338,7 @@ impl FocusOrLaunchAction {
         }
     }
 
-    async fn report(&self, instance: &Instance, outcome: &RunOutcome) {
+    async fn report<K: Key>(&self, key: &K, outcome: &RunOutcome) {
         let report = report_for(outcome);
         match report.severity {
             Severity::Info => log::info!("{}", report.message),
@@ -297,34 +346,34 @@ impl FocusOrLaunchAction {
             Severity::Error => log::error!("{}", report.message),
         }
         if report.alert
-            && let Err(e) = instance.show_alert().await
+            && let Err(e) = key.show_alert().await
         {
             log::warn!("could not show the alert on the key: {e}");
         }
     }
 
-    fn press_started(&self, instance: &Instance) {
+    fn press_started<K: Key>(&self, key: &K) {
         self.pressed_at()
-            .insert(instance.instance_id.clone(), Instant::now());
+            .insert(key.instance_id().to_string(), Instant::now());
     }
 
     /// Shared by `key_up` and `dial_up`, so dials get the same hold
     /// behaviour as keys.
     /// `chosen` is the window a dial's rotation showed: a tap activates it
     /// (if it is still there) instead of the usual tap; a hold ignores it.
-    async fn press_released(
+    async fn press_released<K: Key>(
         &self,
-        instance: &Instance,
+        key: &K,
         settings: &FocusOrLaunchSettings,
         chosen: Option<WindowId>,
     ) -> OpenActionResult<()> {
         // Removed before the early return below, so the map keeps no stale
         // entry when there is no backend.
-        let pressed_at = self.pressed_at().remove(&instance.instance_id);
+        let pressed_at = self.pressed_at().remove(key.instance_id());
         let intent = release_intent(pressed_at, Instant::now(), settings);
 
         let Some(backend) = self.backend.as_deref() else {
-            self.report(instance, &RunOutcome::NoBackend).await;
+            self.report(key, &RunOutcome::NoBackend).await;
             return Ok(());
         };
         let apps = self.catalog.containing(settings.app_id()).await;
@@ -339,7 +388,117 @@ impl FocusOrLaunchAction {
             }
             _ => orchestrate::run(&ctx, intent, settings, &apps).await,
         };
-        self.report(instance, &outcome).await;
+        self.report(key, &outcome).await;
+        Ok(())
+    }
+
+    /// No apps list here: no property inspector is open yet, and sending
+    /// ~14 KB per key at profile load reached nobody.
+    async fn handle_will_appear<K: Key>(
+        &self,
+        key: &K,
+        settings: &FocusOrLaunchSettings,
+    ) -> OpenActionResult<()> {
+        let apps = self.catalog.containing(settings.app_id()).await;
+        self.apply_visuals(key, settings, &apps).await
+    }
+
+    async fn handle_will_disappear<K: Key>(&self, key: &K) -> OpenActionResult<()> {
+        self.pressed_at().remove(key.instance_id());
+        self.pi_open().remove(key.instance_id());
+        self.dial_cursors().remove(key.instance_id());
+        if let Some(watcher) = &self.watcher {
+            watcher.untrack(key.instance_id());
+        }
+        Ok(())
+    }
+
+    /// The user opened this key's settings: rescan (they may just have
+    /// installed an app) and send the list.
+    async fn handle_pi_appeared<K: Key>(
+        &self,
+        key: &K,
+        settings: &FocusOrLaunchSettings,
+    ) -> OpenActionResult<()> {
+        let apps = self.catalog.refresh().await;
+        // Opening the PI is the "rescan" moment: an icon that failed before
+        // (a theme installed since, a path created since) gets another try.
+        self.icons.forget_all();
+        self.pi_open().insert(key.instance_id().to_string());
+        self.send_apps_to_pi(key, &apps).await?;
+        self.apply_visuals(key, settings, &apps).await?;
+        self.send_window_count_to_pi(key, settings, &apps, true)
+            .await
+    }
+
+    fn handle_pi_disappeared<K: Key>(&self, key: &K) -> OpenActionResult<()> {
+        self.pi_open().remove(key.instance_id());
+        Ok(())
+    }
+
+    /// The PI saved a change (an app picked, a class typed): redraw the key
+    /// and, while its PI is open, update the window count.
+    async fn handle_settings_received<K: Key>(
+        &self,
+        key: &K,
+        settings: &FocusOrLaunchSettings,
+    ) -> OpenActionResult<()> {
+        let apps = self.catalog.containing(settings.app_id()).await;
+        self.apply_visuals(key, settings, &apps).await?;
+        if self.pi_open().contains(key.instance_id()) {
+            self.send_window_count_to_pi(key, settings, &apps, false)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// The dial window switcher: each rotate event steps through the app's
+    /// windows (all its ticks at once, one snapshot) and shows the window's
+    /// place and title as the dial's title. It never activates anything;
+    /// the next press does.
+    async fn handle_dial_rotate<K: Key>(
+        &self,
+        key: &K,
+        settings: &FocusOrLaunchSettings,
+        ticks: i16,
+    ) -> OpenActionResult<()> {
+        let Some(backend) = self.backend.as_deref() else {
+            self.report(key, &RunOutcome::NoBackend).await;
+            return Ok(());
+        };
+        let apps = self.catalog.containing(settings.app_id()).await;
+        let cursor = self
+            .dial_cursors()
+            .get(key.instance_id())
+            .cloned()
+            .flatten();
+        match orchestrate::dial_preview(backend, settings, &apps, cursor.as_ref(), ticks).await {
+            Ok(preview) => {
+                let title = dial_title(preview.as_ref());
+                self.dial_cursors()
+                    .insert(key.instance_id().to_string(), preview.map(|p| p.id));
+                key.set_title(Some(title)).await
+            }
+            Err(outcome) => {
+                self.report(key, &outcome).await;
+                Ok(())
+            }
+        }
+    }
+
+    async fn handle_dial_up<K: Key>(
+        &self,
+        key: &K,
+        settings: &FocusOrLaunchSettings,
+    ) -> OpenActionResult<()> {
+        let shown = self.dial_cursors().remove(key.instance_id());
+        self.press_released(key, settings, shown.clone().flatten())
+            .await?;
+        if shown.is_some() {
+            // The title showed the preview: back to the app's own face.
+            let apps = self.catalog.containing(settings.app_id()).await;
+            self.apply_visuals(key, settings, &apps).await?;
+        }
         Ok(())
     }
 }
@@ -349,15 +508,12 @@ impl Action for FocusOrLaunchAction {
     const UUID: &'static str = "com.jfms7s.focuslauncher.focusorlaunch";
     type Settings = FocusOrLaunchSettings;
 
-    /// No apps list here: no property inspector is open yet, and sending
-    /// ~14 KB per key at profile load reached nobody.
     async fn will_appear(
         &self,
         instance: &Instance,
         settings: &Self::Settings,
     ) -> OpenActionResult<()> {
-        let apps = self.catalog.containing(settings.app_id()).await;
-        self.apply_visuals(instance, settings, &apps).await
+        self.handle_will_appear(instance, settings).await
     }
 
     async fn will_disappear(
@@ -365,31 +521,15 @@ impl Action for FocusOrLaunchAction {
         instance: &Instance,
         _settings: &Self::Settings,
     ) -> OpenActionResult<()> {
-        self.pressed_at().remove(&instance.instance_id);
-        self.pi_open().remove(&instance.instance_id);
-        self.dial_cursors().remove(&instance.instance_id);
-        if let Some(watcher) = &self.watcher {
-            watcher.untrack(&instance.instance_id);
-        }
-        Ok(())
+        self.handle_will_disappear(instance).await
     }
 
-    /// The user opened this key's settings: rescan (they may just have
-    /// installed an app) and send the list.
     async fn property_inspector_did_appear(
         &self,
         instance: &Instance,
         settings: &Self::Settings,
     ) -> OpenActionResult<()> {
-        let apps = self.catalog.refresh().await;
-        // Opening the PI is the "rescan" moment: an icon that failed before
-        // (a theme installed since, a path created since) gets another try.
-        self.icons.forget_all();
-        self.pi_open().insert(instance.instance_id.clone());
-        self.send_apps_to_pi(instance, &apps).await?;
-        self.apply_visuals(instance, settings, &apps).await?;
-        self.send_window_count_to_pi(instance, settings, &apps, true)
-            .await
+        self.handle_pi_appeared(instance, settings).await
     }
 
     async fn property_inspector_did_disappear(
@@ -397,24 +537,15 @@ impl Action for FocusOrLaunchAction {
         instance: &Instance,
         _settings: &Self::Settings,
     ) -> OpenActionResult<()> {
-        self.pi_open().remove(&instance.instance_id);
-        Ok(())
+        self.handle_pi_disappeared(instance)
     }
 
-    /// The PI saved a change (an app picked, a class typed): redraw the key
-    /// and, while its PI is open, update the window count.
     async fn did_receive_settings(
         &self,
         instance: &Instance,
         settings: &Self::Settings,
     ) -> OpenActionResult<()> {
-        let apps = self.catalog.containing(settings.app_id()).await;
-        self.apply_visuals(instance, settings, &apps).await?;
-        if self.pi_open().contains(&instance.instance_id) {
-            self.send_window_count_to_pi(instance, settings, &apps, false)
-                .await?;
-        }
-        Ok(())
+        self.handle_settings_received(instance, settings).await
     }
 
     async fn key_down(
@@ -430,10 +561,6 @@ impl Action for FocusOrLaunchAction {
         self.press_released(instance, settings, None).await
     }
 
-    /// The dial window switcher: each rotate event steps through the app's
-    /// windows (all its ticks at once, one snapshot) and shows the window's
-    /// place and title as the dial's title. It never activates anything;
-    /// the next press does.
     async fn dial_rotate(
         &self,
         instance: &Instance,
@@ -441,28 +568,7 @@ impl Action for FocusOrLaunchAction {
         ticks: i16,
         _pressed: bool,
     ) -> OpenActionResult<()> {
-        let Some(backend) = self.backend.as_deref() else {
-            self.report(instance, &RunOutcome::NoBackend).await;
-            return Ok(());
-        };
-        let apps = self.catalog.containing(settings.app_id()).await;
-        let cursor = self
-            .dial_cursors()
-            .get(&instance.instance_id)
-            .cloned()
-            .flatten();
-        match orchestrate::dial_preview(backend, settings, &apps, cursor.as_ref(), ticks).await {
-            Ok(preview) => {
-                let title = dial_title(preview.as_ref());
-                self.dial_cursors()
-                    .insert(instance.instance_id.clone(), preview.map(|p| p.id));
-                instance.set_title(Some(title), None).await
-            }
-            Err(outcome) => {
-                self.report(instance, &outcome).await;
-                Ok(())
-            }
-        }
+        self.handle_dial_rotate(instance, settings, ticks).await
     }
 
     async fn dial_down(
@@ -479,15 +585,7 @@ impl Action for FocusOrLaunchAction {
         instance: &Instance,
         settings: &Self::Settings,
     ) -> OpenActionResult<()> {
-        let shown = self.dial_cursors().remove(&instance.instance_id);
-        self.press_released(instance, settings, shown.clone().flatten())
-            .await?;
-        if shown.is_some() {
-            // The title showed the preview: back to the app's own face.
-            let apps = self.catalog.containing(settings.app_id()).await;
-            self.apply_visuals(instance, settings, &apps).await?;
-        }
-        Ok(())
+        self.handle_dial_up(instance, settings).await
     }
 }
 
@@ -880,5 +978,519 @@ mod tests {
             manifest["Actions"][0]["UUID"].as_str(),
             Some(<FocusOrLaunchAction as Action>::UUID)
         );
+    }
+
+    // ---- The adapter, driven through a recording key ----
+
+    use crate::backend::BackendError;
+
+    #[derive(Debug, PartialEq)]
+    enum Call {
+        Title(Option<String>),
+        Image(Option<String>),
+        Alert,
+        Pi(serde_json::Value),
+    }
+
+    struct FakeKey {
+        id: String,
+        calls: Mutex<Vec<Call>>,
+    }
+
+    impl FakeKey {
+        fn new(id: &str) -> Self {
+            Self {
+                id: id.to_string(),
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn take(&self) -> Vec<Call> {
+            std::mem::take(&mut *self.calls.lock().unwrap())
+        }
+
+        fn push(&self, call: Call) -> OpenActionResult<()> {
+            self.calls.lock().unwrap().push(call);
+            Ok(())
+        }
+    }
+
+    #[async_trait]
+    impl Key for FakeKey {
+        fn instance_id(&self) -> &str {
+            &self.id
+        }
+
+        async fn set_title(&self, title: Option<String>) -> OpenActionResult<()> {
+            self.push(Call::Title(title))
+        }
+
+        async fn set_image(&self, image: Option<String>) -> OpenActionResult<()> {
+            self.push(Call::Image(image))
+        }
+
+        async fn show_alert(&self) -> OpenActionResult<()> {
+            self.push(Call::Alert)
+        }
+
+        async fn send_to_property_inspector(
+            &self,
+            message: serde_json::Value,
+        ) -> OpenActionResult<()> {
+            self.push(Call::Pi(message))
+        }
+    }
+
+    /// Answers every class with the same windows and records activations.
+    #[derive(Default)]
+    struct FakeBackend {
+        windows: Vec<WindowId>,
+        active: Option<WindowId>,
+        classes: Vec<String>,
+        classes_err: bool,
+        activated: Mutex<Vec<WindowId>>,
+    }
+
+    #[async_trait]
+    impl WindowBackend for FakeBackend {
+        async fn list_windows(&self, _class: &WindowClass) -> Result<Vec<WindowId>, BackendError> {
+            Ok(self.windows.clone())
+        }
+
+        async fn activate(&self, id: &WindowId) -> Result<(), BackendError> {
+            self.activated.lock().unwrap().push(id.clone());
+            Ok(())
+        }
+
+        async fn minimize(&self, _id: &WindowId) -> Result<(), BackendError> {
+            Ok(())
+        }
+
+        async fn close(&self, _id: &WindowId) -> Result<(), BackendError> {
+            Ok(())
+        }
+
+        async fn active_window(&self) -> Result<Option<WindowId>, BackendError> {
+            Ok(self.active.clone())
+        }
+
+        async fn open_window_classes(&self) -> Result<Vec<String>, BackendError> {
+            if self.classes_err {
+                return Err(BackendError::CommandFailed("no list".into()));
+            }
+            Ok(self.classes.clone())
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeLauncher {
+        launches: Arc<Mutex<Vec<Vec<String>>>>,
+        fail: bool,
+    }
+
+    #[async_trait]
+    impl Launcher for FakeLauncher {
+        async fn launch(&self, argv: &[String]) -> std::io::Result<()> {
+            if self.fail {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "no binary",
+                ));
+            }
+            self.launches.lock().unwrap().push(argv.to_vec());
+            Ok(())
+        }
+    }
+
+    const FIREFOX: &str = "org.mozilla.firefox";
+    const ICON_URI: &str = "data:image/png;base64,AAAA";
+
+    fn fake_icon(name: &str) -> Result<String, crate::icon::IconError> {
+        if name == "org.mozilla.firefox-icon" {
+            Ok(ICON_URI.to_string())
+        } else {
+            Err(crate::icon::IconError::NotFound(name.to_string()))
+        }
+    }
+
+    struct Rig {
+        action: FocusOrLaunchAction,
+        key: FakeKey,
+        backend: Option<Arc<FakeBackend>>,
+        launches: Arc<Mutex<Vec<Vec<String>>>>,
+    }
+
+    impl Rig {
+        fn new(backend: Option<FakeBackend>, installed: Vec<AppEntry>, launch_fails: bool) -> Self {
+            let backend = backend.map(Arc::new);
+            let launcher = FakeLauncher {
+                fail: launch_fails,
+                ..Default::default()
+            };
+            let launches = Arc::clone(&launcher.launches);
+            let action = FocusOrLaunchAction::from_parts(
+                backend.clone().map(|b| b as Arc<dyn WindowBackend>),
+                None,
+                Box::new(launcher),
+                AppCatalog::with_scanner(
+                    Arc::new(move || installed.clone()),
+                    Duration::from_secs(60),
+                ),
+                IconCache::with_loader(fake_icon),
+            );
+            Self {
+                action,
+                key: FakeKey::new("key-1"),
+                backend,
+                launches,
+            }
+        }
+
+        fn firefox(windows: &[&str]) -> Self {
+            Self::new(
+                Some(FakeBackend {
+                    windows: windows.iter().map(|w| WindowId::new(*w)).collect(),
+                    ..Default::default()
+                }),
+                vec![app(FIREFOX, "firefox")],
+                false,
+            )
+        }
+
+        fn activated(&self) -> Vec<WindowId> {
+            self.backend
+                .as_ref()
+                .unwrap()
+                .activated
+                .lock()
+                .unwrap()
+                .clone()
+        }
+
+        fn launched(&self) -> Vec<Vec<String>> {
+            self.launches.lock().unwrap().clone()
+        }
+    }
+
+    fn firefox_settings() -> FocusOrLaunchSettings {
+        settings(FIREFOX, true, true)
+    }
+
+    #[tokio::test]
+    async fn will_appear_shows_the_apps_name_and_icon() {
+        let rig = Rig::firefox(&[]);
+        rig.action
+            .handle_will_appear(&rig.key, &firefox_settings())
+            .await
+            .unwrap();
+        assert_eq!(
+            rig.key.take(),
+            [
+                Call::Title(Some(FIREFOX.into())),
+                Call::Image(Some(ICON_URI.into()))
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn will_appear_falls_back_to_the_default_image_without_an_icon() {
+        let mut entry = app(FIREFOX, "firefox");
+        entry.icon = None;
+        let rig = Rig::new(None, vec![entry], false);
+        rig.action
+            .handle_will_appear(&rig.key, &firefox_settings())
+            .await
+            .unwrap();
+        assert_eq!(
+            rig.key.take(),
+            [Call::Title(Some(FIREFOX.into())), Call::Image(None)]
+        );
+    }
+
+    #[tokio::test]
+    async fn will_appear_clears_the_face_when_the_app_is_not_installed() {
+        let rig = Rig::new(None, vec![app("org.kde.kate", "kate")], false);
+        rig.action
+            .handle_will_appear(&rig.key, &firefox_settings())
+            .await
+            .unwrap();
+        assert_eq!(rig.key.take(), [Call::Title(None), Call::Image(None)]);
+    }
+
+    #[tokio::test]
+    async fn will_appear_uses_the_default_image_when_the_icon_cannot_load() {
+        let mut entry = app(FIREFOX, "firefox");
+        entry.icon = Some("missing".to_string());
+        let rig = Rig::new(None, vec![entry], false);
+        rig.action
+            .handle_will_appear(&rig.key, &firefox_settings())
+            .await
+            .unwrap();
+        assert_eq!(
+            rig.key.take(),
+            [Call::Title(Some(FIREFOX.into())), Call::Image(None)]
+        );
+    }
+
+    #[tokio::test]
+    async fn will_disappear_forgets_the_keys_state() {
+        let rig = Rig::firefox(&["w1"]);
+        let id = rig.key.id.clone();
+        rig.action.press_started(&rig.key);
+        rig.action.pi_open().insert(id.clone());
+        rig.action.dial_cursors().insert(id.clone(), None);
+        rig.action.handle_will_disappear(&rig.key).await.unwrap();
+        assert!(rig.action.pressed_at().is_empty());
+        assert!(rig.action.pi_open().is_empty());
+        assert!(rig.action.dial_cursors().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_pi_opening_sends_the_apps_then_the_window_count_with_classes() {
+        let rig = Rig::new(
+            Some(FakeBackend {
+                windows: vec![WindowId::new("w1"), WindowId::new("w2")],
+                classes: vec!["firefox".into(), "Code".into()],
+                ..Default::default()
+            }),
+            vec![app(FIREFOX, "firefox")],
+            false,
+        );
+        rig.action
+            .handle_pi_appeared(&rig.key, &firefox_settings())
+            .await
+            .unwrap();
+        assert!(rig.action.pi_open().contains("key-1"));
+        let calls = rig.key.take();
+        assert_eq!(calls.len(), 4, "{calls:?}");
+        assert_eq!(
+            calls[0],
+            Call::Pi(serde_json::json!({"apps": [{
+                "id": FIREFOX,
+                "name": FIREFOX,
+                "path": "/usr/share/applications/org.mozilla.firefox.desktop",
+                "exec": "org.mozilla.firefox-binary",
+                "window_class": "firefox",
+            }]}))
+        );
+        assert_eq!(calls[1], Call::Title(Some(FIREFOX.into())));
+        assert_eq!(calls[2], Call::Image(Some(ICON_URI.into())));
+        assert_eq!(
+            calls[3],
+            Call::Pi(serde_json::json!({
+                "open_windows": 2,
+                "windows_note": null,
+                "window_classes": [
+                    {"class": "Code", "valid": true},
+                    {"class": "firefox", "valid": true},
+                ],
+            }))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_pi_opening_without_a_backend_says_so_and_lists_no_classes() {
+        let rig = Rig::new(None, vec![app(FIREFOX, "firefox")], false);
+        rig.action
+            .handle_pi_appeared(&rig.key, &firefox_settings())
+            .await
+            .unwrap();
+        let calls = rig.key.take();
+        let Some(Call::Pi(count)) = calls.last() else {
+            panic!("{calls:?}");
+        };
+        assert_eq!(count["open_windows"], serde_json::Value::Null);
+        assert!(count["windows_note"].is_string());
+        assert!(count.get("window_classes").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_failed_class_listing_sends_an_empty_picker() {
+        let rig = Rig::new(
+            Some(FakeBackend {
+                classes_err: true,
+                ..Default::default()
+            }),
+            vec![app(FIREFOX, "firefox")],
+            false,
+        );
+        rig.action
+            .send_window_count_to_pi(&rig.key, &firefox_settings(), &[], true)
+            .await
+            .unwrap();
+        let Some(Call::Pi(count)) = rig.key.take().pop() else {
+            panic!("no message");
+        };
+        assert_eq!(count["window_classes"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn settings_resend_the_count_only_while_the_pi_is_open() {
+        let rig = Rig::firefox(&["w1"]);
+        rig.action
+            .handle_settings_received(&rig.key, &firefox_settings())
+            .await
+            .unwrap();
+        assert_eq!(
+            rig.key.take(),
+            [
+                Call::Title(Some(FIREFOX.into())),
+                Call::Image(Some(ICON_URI.into()))
+            ]
+        );
+
+        rig.action.pi_open().insert("key-1".to_string());
+        rig.action
+            .handle_settings_received(&rig.key, &firefox_settings())
+            .await
+            .unwrap();
+        let calls = rig.key.take();
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert_eq!(
+            calls[2],
+            Call::Pi(serde_json::json!({"open_windows": 1, "windows_note": null}))
+        );
+
+        rig.action.handle_pi_disappeared(&rig.key).unwrap();
+        assert!(rig.action.pi_open().is_empty());
+        rig.action
+            .handle_settings_received(&rig.key, &firefox_settings())
+            .await
+            .unwrap();
+        assert_eq!(rig.key.take().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_press_with_no_windows_launches_the_app() {
+        let rig = Rig::firefox(&[]);
+        rig.action.press_started(&rig.key);
+        rig.action
+            .press_released(&rig.key, &firefox_settings(), None)
+            .await
+            .unwrap();
+        assert_eq!(rig.launched().len(), 1);
+        assert!(rig.launched()[0].iter().any(|a| a.contains("firefox")));
+        assert!(rig.key.take().is_empty());
+        assert!(rig.action.pressed_at().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_press_with_a_window_activates_it() {
+        let rig = Rig::firefox(&["w1"]);
+        rig.action.press_started(&rig.key);
+        rig.action
+            .press_released(&rig.key, &firefox_settings(), None)
+            .await
+            .unwrap();
+        assert_eq!(rig.activated(), [WindowId::new("w1")]);
+        assert!(rig.launched().is_empty());
+        assert!(rig.key.take().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_launch_shows_the_alert() {
+        let rig = Rig::new(
+            Some(FakeBackend::default()),
+            vec![app(FIREFOX, "firefox")],
+            true,
+        );
+        rig.action.press_started(&rig.key);
+        rig.action
+            .press_released(&rig.key, &firefox_settings(), None)
+            .await
+            .unwrap();
+        assert_eq!(rig.key.take(), [Call::Alert]);
+    }
+
+    #[tokio::test]
+    async fn a_press_without_a_backend_alerts_and_does_nothing_else() {
+        let rig = Rig::new(None, vec![app(FIREFOX, "firefox")], false);
+        rig.action.press_started(&rig.key);
+        rig.action
+            .press_released(&rig.key, &firefox_settings(), None)
+            .await
+            .unwrap();
+        assert_eq!(rig.key.take(), [Call::Alert]);
+        assert!(rig.launched().is_empty());
+        assert!(rig.action.pressed_at().is_empty());
+    }
+
+    #[tokio::test]
+    async fn dial_rotate_shows_the_place_among_the_windows() {
+        let rig = Rig::firefox(&["w1", "w2", "w3"]);
+        rig.action
+            .handle_dial_rotate(&rig.key, &firefox_settings(), 1)
+            .await
+            .unwrap();
+        rig.action
+            .handle_dial_rotate(&rig.key, &firefox_settings(), 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            rig.key.take(),
+            [
+                Call::Title(Some("1/3".into())),
+                Call::Title(Some("2/3".into()))
+            ]
+        );
+        assert_eq!(
+            rig.action.dial_cursors().get("key-1"),
+            Some(&Some(WindowId::new("w2")))
+        );
+        assert!(rig.activated().is_empty());
+    }
+
+    #[tokio::test]
+    async fn dial_rotate_without_windows_says_so() {
+        let rig = Rig::firefox(&[]);
+        rig.action
+            .handle_dial_rotate(&rig.key, &firefox_settings(), 1)
+            .await
+            .unwrap();
+        assert_eq!(rig.key.take(), [Call::Title(Some("no windows".into()))]);
+    }
+
+    #[tokio::test]
+    async fn dial_rotate_without_a_backend_alerts() {
+        let rig = Rig::new(None, vec![app(FIREFOX, "firefox")], false);
+        rig.action
+            .handle_dial_rotate(&rig.key, &firefox_settings(), 1)
+            .await
+            .unwrap();
+        assert_eq!(rig.key.take(), [Call::Alert]);
+    }
+
+    #[tokio::test]
+    async fn dial_up_activates_the_shown_window_then_restores_the_face() {
+        let rig = Rig::firefox(&["w1", "w2", "w3"]);
+        let s = firefox_settings();
+        rig.action
+            .handle_dial_rotate(&rig.key, &s, 2)
+            .await
+            .unwrap();
+        rig.key.take();
+        rig.action.press_started(&rig.key);
+        rig.action.handle_dial_up(&rig.key, &s).await.unwrap();
+        assert_eq!(rig.activated(), [WindowId::new("w2")]);
+        assert_eq!(
+            rig.key.take(),
+            [
+                Call::Title(Some(FIREFOX.into())),
+                Call::Image(Some(ICON_URI.into()))
+            ]
+        );
+        assert!(rig.action.dial_cursors().is_empty());
+    }
+
+    #[tokio::test]
+    async fn dial_up_without_a_preview_is_a_plain_press() {
+        let rig = Rig::firefox(&[]);
+        rig.action.press_started(&rig.key);
+        rig.action
+            .handle_dial_up(&rig.key, &firefox_settings())
+            .await
+            .unwrap();
+        assert_eq!(rig.launched().len(), 1);
+        assert!(rig.key.take().is_empty());
     }
 }
