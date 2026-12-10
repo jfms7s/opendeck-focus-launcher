@@ -290,6 +290,7 @@ pub(super) fn near_miss_probe(window_class: &str, wanted: &WindowClass) -> bool 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::testing::{class, ids};
 
     // Captured from `wmctrl -l -x` on KDE Plasma 6 Wayland (XWayland
     // clients); hostname redacted to `myhost`. Both WM_CLASS halves of the
@@ -339,14 +340,6 @@ mod tests {
         assert_eq!(offered_class("kate"), Some("kate"));
         assert_eq!(offered_class("a.b.c"), Some("c"));
         assert_eq!(offered_class("N/A"), None);
-    }
-
-    fn class(s: &str) -> WindowClass {
-        WindowClass::parse(s).unwrap()
-    }
-
-    fn ids(list: &[&str]) -> Vec<WindowId> {
-        list.iter().map(|s| WindowId::new(*s)).collect()
     }
 
     #[test]
@@ -473,6 +466,7 @@ mod tests {
     mod with_scripted_tools {
         use super::super::*;
         use crate::backend::process::scripted::{ScriptedRunner, exit, ok};
+        use crate::backend::testing::class;
 
         const WMCTRL: &str = include_str!("../../tests/fixtures/wmctrl-l-x.stdout");
         const CLAUDE: &str = "0x01800004";
@@ -480,10 +474,6 @@ mod tests {
 
         fn backend(runner: &ScriptedRunner) -> X11Backend {
             X11Backend::with_runner(Box::new(runner.clone()))
-        }
-
-        fn class(name: &str) -> WindowClass {
-            WindowClass::parse(name).unwrap()
         }
 
         #[tokio::test]

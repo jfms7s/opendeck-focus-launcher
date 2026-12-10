@@ -202,6 +202,21 @@ pub(crate) fn snapshots_from_listing<'a>(
         .collect()
 }
 
+/// Helpers shared by the backends' tests.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::{WindowClass, WindowId};
+
+    /// A class the test knows is valid.
+    pub fn class(s: &str) -> WindowClass {
+        WindowClass::parse(s).unwrap()
+    }
+
+    pub fn ids(list: &[&str]) -> Vec<WindowId> {
+        list.iter().map(|s| WindowId::new(*s)).collect()
+    }
+}
+
 /// Near-miss cases every backend's parser must reject, shared so the
 /// adapters are held to one rule. Each entry is (window class, wanted class).
 #[cfg(test)]

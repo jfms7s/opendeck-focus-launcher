@@ -375,13 +375,18 @@ mod pi_contract_tests {
         value.as_object().unwrap().keys().cloned().collect()
     }
 
-    /// The `key: "..."` entries of the PI's `FIELDS` table.
-    fn pi_field_keys() -> BTreeSet<String> {
+    /// The PI's `FIELDS = [...]` table, from `const FIELDS` to its `];`.
+    fn pi_fields_table() -> &'static str {
         let start = PI_HTML
             .find("const FIELDS = [")
             .expect("FIELDS table in index.html");
         let end = start + PI_HTML[start..].find("];").expect("end of FIELDS table");
-        PI_HTML[start..end]
+        &PI_HTML[start..end]
+    }
+
+    /// The `key: "..."` entries of the PI's `FIELDS` table.
+    fn pi_field_keys() -> BTreeSet<String> {
+        pi_fields_table()
             .split("key: \"")
             .skip(1)
             .map(|rest| rest.split('"').next().unwrap().to_string())
@@ -395,11 +400,7 @@ mod pi_contract_tests {
 
     /// Each `FIELDS` entry's `key` and its `def:` value, parsed as JSON.
     fn pi_field_defaults() -> Vec<(String, serde_json::Value)> {
-        let start = PI_HTML
-            .find("const FIELDS = [")
-            .expect("FIELDS table in index.html");
-        let end = start + PI_HTML[start..].find("];").expect("end of FIELDS table");
-        PI_HTML[start..end]
+        pi_fields_table()
             .split("key: \"")
             .skip(1)
             .map(|rest| {

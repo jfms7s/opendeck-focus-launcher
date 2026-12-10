@@ -462,6 +462,7 @@ impl WindowBackend for KdotoolBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::testing::class;
 
     // Captured from kdotool v0.2.3 on KDE Plasma 6 (Wayland): `kdotool
     // search --class --classname '^org\.kde\.konsole$|^code$|^zzz$'
@@ -691,10 +692,6 @@ mod tests {
     const GETWINDOWNAME_MISSING: &str =
         include_str!("../../tests/fixtures/kdotool-getwindowname-missing.stdout");
 
-    fn class(s: &str) -> WindowClass {
-        WindowClass::parse(s).unwrap()
-    }
-
     #[test]
     fn search_args_anchor_and_escape_the_class() {
         assert_eq!(
@@ -784,6 +781,7 @@ mod tests {
     mod with_scripted_kdotool {
         use super::super::*;
         use crate::backend::process::scripted::{ScriptedRunner, exit, ok};
+        use crate::backend::testing::{class, ids};
 
         const KONSOLE: &str = "{6bd0e314-ef58-41f0-83aa-2cf821a91a35}";
         const VSCODE: &str = "{bb1fdfae-a29e-4a87-8fe1-ef2ed1201c55}";
@@ -793,14 +791,6 @@ mod tests {
 
         fn backend(runner: &ScriptedRunner) -> KdotoolBackend {
             KdotoolBackend::with_runner(Box::new(runner.clone()))
-        }
-
-        fn class(name: &str) -> WindowClass {
-            WindowClass::parse(name).unwrap()
-        }
-
-        fn ids(ids: &[&str]) -> Vec<WindowId> {
-            ids.iter().map(|id| WindowId::new(*id)).collect()
         }
 
         #[tokio::test]

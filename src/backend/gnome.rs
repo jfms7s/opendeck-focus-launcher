@@ -280,6 +280,7 @@ pub(super) fn near_miss_probe(window_class: &str, wanted: &WindowClass) -> bool 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::testing::{class, ids};
 
     // Not captured live (no GNOME session was available). The shape follows
     // the Window Calls extension's own `List()` implementation upstream
@@ -317,14 +318,6 @@ mod tests {
                 "{c} matches no window"
             );
         }
-    }
-
-    fn class(s: &str) -> WindowClass {
-        WindowClass::parse(s).unwrap()
-    }
-
-    fn ids(list: &[&str]) -> Vec<WindowId> {
-        list.iter().map(|s| WindowId::new(*s)).collect()
     }
 
     #[test]
