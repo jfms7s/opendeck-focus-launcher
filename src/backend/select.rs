@@ -37,7 +37,7 @@ impl BackendKind {
             #[cfg(not(target_os = "macos"))]
             Self::GnomeWindowCalls => Box::new(gnome::GnomeWindowCallsBackend::new()),
             #[cfg(not(target_os = "macos"))]
-            Self::X11 => Box::new(x11::X11Backend),
+            Self::X11 => Box::new(x11::X11Backend::new()),
             #[cfg(target_os = "macos")]
             Self::MacAccessibility => Box::new(std::sync::Arc::new(
                 super::macos::MacAccessibilityBackend::default(),

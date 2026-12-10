@@ -6,6 +6,7 @@
 
 use super::BackendError;
 use crate::host::{self, HostUse};
+use async_trait::async_trait;
 use std::future::Future;
 use std::process::Output;
 use std::time::Duration;
@@ -37,6 +38,23 @@ pub(super) async fn with_deadline<T>(
 /// failure or a timeout `CommandFailed`.
 pub(super) async fn run(cmd: &str, args: &[&str]) -> Result<Output, BackendError> {
     run_with_timeout(cmd, args, CALL_TIMEOUT).await
+}
+
+/// How a CLI backend runs its tools: `HostRunner` in the plugin, a
+/// scripted fake in the tests.
+#[async_trait]
+pub(super) trait ToolRunner: Send + Sync {
+    async fn run(&self, cmd: &str, args: &[&str]) -> Result<Output, BackendError>;
+}
+
+/// Runs each tool on the host with `run`.
+pub(super) struct HostRunner;
+
+#[async_trait]
+impl ToolRunner for HostRunner {
+    async fn run(&self, cmd: &str, args: &[&str]) -> Result<Output, BackendError> {
+        run(cmd, args).await
+    }
 }
 
 /// `run` with an explicit bound. The child is killed (and reaped by tokio)
@@ -98,6 +116,75 @@ pub(super) fn check_status(output: &Output, what: &str) -> Result<(), BackendErr
     } else {
         format!("{what} exited with {}: {stderr}", output.status)
     }))
+}
+
+/// A `ToolRunner` that answers from a script and records every call.
+#[cfg(test)]
+pub(super) mod scripted {
+    use super::{BackendError, Output, ToolRunner};
+    use async_trait::async_trait;
+    use std::collections::VecDeque;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+    use std::sync::{Arc, Mutex};
+
+    /// One scripted answer: what the tool prints, or the error running it gives.
+    pub type Answer = Result<Output, BackendError>;
+
+    /// An exit with `code`, `stdout` and `stderr`.
+    pub fn exit(code: i32, stdout: &str, stderr: &str) -> Answer {
+        Ok(Output {
+            status: ExitStatus::from_raw(code << 8),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+        })
+    }
+
+    /// A clean exit printing `stdout`.
+    pub fn ok(stdout: &str) -> Answer {
+        exit(0, stdout, "")
+    }
+
+    /// Answers each call with the next scripted answer, in order; a call
+    /// past the script fails. `calls` holds every call as `cmd arg arg…`.
+    #[derive(Clone, Default)]
+    pub struct ScriptedRunner {
+        answers: Arc<Mutex<VecDeque<Answer>>>,
+        pub calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl ScriptedRunner {
+        pub fn new(answers: impl IntoIterator<Item = Answer>) -> Self {
+            Self {
+                answers: Arc::new(Mutex::new(answers.into_iter().collect())),
+                calls: Arc::default(),
+            }
+        }
+
+        pub fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+
+        /// Whether every scripted answer was used.
+        pub fn finished(&self) -> bool {
+            self.answers.lock().unwrap().is_empty()
+        }
+    }
+
+    #[async_trait]
+    impl ToolRunner for ScriptedRunner {
+        async fn run(&self, cmd: &str, args: &[&str]) -> Result<Output, BackendError> {
+            let mut call = vec![cmd];
+            call.extend_from_slice(args);
+            self.calls.lock().unwrap().push(call.join(" "));
+            self.answers.lock().unwrap().pop_front().unwrap_or_else(|| {
+                Err(BackendError::CommandFailed(format!(
+                    "unscripted call: {}",
+                    call.join(" ")
+                )))
+            })
+        }
+    }
 }
 
 #[cfg(test)]

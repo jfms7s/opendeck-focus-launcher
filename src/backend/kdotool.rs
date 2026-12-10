@@ -1,7 +1,7 @@
 //! KDE Plasma backend: shells out to `kdotool`, which renders a `KWin` script
 //! from a template and runs it inside the compositor.
 
-use super::process::{check_status, run};
+use super::process::{HostRunner, ToolRunner, check_status};
 use super::{BackendError, WindowBackend, WindowClass, WindowId, WindowSnapshot};
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -13,14 +13,49 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 type NameMatches = HashMap<WindowId, HashMap<String, bool>>;
 
 pub struct KdotoolBackend {
+    tools: Box<dyn ToolRunner>,
     name_matches: Mutex<NameMatches>,
 }
 
 impl KdotoolBackend {
     pub fn new() -> Self {
+        Self::with_runner(Box::new(HostRunner))
+    }
+
+    fn with_runner(tools: Box<dyn ToolRunner>) -> Self {
         Self {
+            tools,
             name_matches: Mutex::new(HashMap::new()),
         }
+    }
+
+    async fn run(&self, args: &[&str]) -> Result<std::process::Output, BackendError> {
+        self.tools.run("kdotool", args).await
+    }
+
+    /// Brings the name-match cache up to date for `search` (see
+    /// `snapshot_many`): drops windows no longer listed, then runs one
+    /// per-class `search` for each class with an unanswered window.
+    async fn resolve_name_matches(
+        &self,
+        classes: &[WindowClass],
+        search: &ClassedSearch,
+    ) -> Result<(), BackendError> {
+        let unresolved = {
+            let mut cache = self.name_matches();
+            cache.retain(|id, _| search.windows.iter().any(|(w, _)| w == id));
+            unresolved_classes(classes, &search.windows, &cache)
+        };
+        for i in unresolved {
+            let listed = self.list_windows(&classes[i]).await?;
+            record_search(
+                &mut self.name_matches(),
+                &classes[i],
+                &search.windows,
+                &listed,
+            );
+        }
+        Ok(())
     }
 
     fn name_matches(&self) -> MutexGuard<'_, NameMatches> {
@@ -229,19 +264,23 @@ fn parse_current_desktop_windows(stdout: &str) -> Result<Vec<WindowId>, BackendE
         if !(id.starts_with('{') && id.ends_with('}')) {
             return Err(bad(format!("{id:?} is not a window id")));
         }
-        let on_current = match *desktop {
-            "null" => true,
-            n => {
-                n.parse::<u32>()
-                    .map_err(|e| bad(format!("desktop {n:?} is not a number: {e}")))?
-                    == current
-            }
-        };
-        if on_current {
+        if on_desktop(desktop, current).map_err(bad)? {
             here.push(WindowId::new(*id));
         }
     }
     Ok(here)
+}
+
+/// Whether a window whose `get_desktop_for_window` line is `desktop` shows
+/// on desktop `current`: `null` is every desktop, else the numbers match.
+fn on_desktop(desktop: &str, current: u32) -> Result<bool, String> {
+    if desktop == "null" {
+        return Ok(true);
+    }
+    desktop
+        .parse::<u32>()
+        .map(|n| n == current)
+        .map_err(|e| format!("desktop {desktop:?} is not a number: {e}"))
 }
 
 /// Parses `kdotool search` output: one `{uuid}` window id per line, in
@@ -311,7 +350,7 @@ impl WindowBackend for KdotoolBackend {
     async fn list_windows(&self, class: &WindowClass) -> Result<Vec<WindowId>, BackendError> {
         let args = search_args(class);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let output = run("kdotool", &args).await?;
+        let output = self.run(&args).await?;
         interpret_search_output(
             &String::from_utf8_lossy(&output.stdout),
             output.status.success(),
@@ -320,22 +359,22 @@ impl WindowBackend for KdotoolBackend {
     }
 
     async fn activate(&self, id: &WindowId) -> Result<(), BackendError> {
-        let output = run("kdotool", &["windowactivate", id.as_str()]).await?;
+        let output = self.run(&["windowactivate", id.as_str()]).await?;
         check_status(&output, "kdotool windowactivate")
     }
 
     async fn minimize(&self, id: &WindowId) -> Result<(), BackendError> {
-        let output = run("kdotool", &["windowminimize", id.as_str()]).await?;
+        let output = self.run(&["windowminimize", id.as_str()]).await?;
         check_status(&output, "kdotool windowminimize")
     }
 
     async fn close(&self, id: &WindowId) -> Result<(), BackendError> {
-        let output = run("kdotool", &["windowclose", id.as_str()]).await?;
+        let output = self.run(&["windowclose", id.as_str()]).await?;
         check_status(&output, "kdotool windowclose")
     }
 
     async fn active_window(&self) -> Result<Option<WindowId>, BackendError> {
-        let output = run("kdotool", &["getactivewindow"]).await?;
+        let output = self.run(&["getactivewindow"]).await?;
         check_status(&output, "kdotool getactivewindow")?;
         Ok(parse_single_id(&String::from_utf8_lossy(&output.stdout)))
     }
@@ -347,7 +386,7 @@ impl WindowBackend for KdotoolBackend {
     ) -> Result<Option<Vec<WindowId>>, BackendError> {
         let args = current_desktop_args(class);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let output = run("kdotool", &args).await?;
+        let output = self.run(&args).await?;
         check_status(&output, "kdotool get_desktop")?;
         parse_current_desktop_windows(&String::from_utf8_lossy(&output.stdout)).map(Some)
     }
@@ -373,23 +412,10 @@ impl WindowBackend for KdotoolBackend {
         }
         let args = classed_search_args(classes);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let output = run("kdotool", &args).await?;
+        let output = self.run(&args).await?;
         check_status(&output, "kdotool search")?;
         let search = parse_classed_search(&String::from_utf8_lossy(&output.stdout))?;
-        let unresolved = {
-            let mut cache = self.name_matches();
-            cache.retain(|id, _| search.windows.iter().any(|(w, _)| w == id));
-            unresolved_classes(classes, &search.windows, &cache)
-        };
-        for i in unresolved {
-            let listed = self.list_windows(&classes[i]).await?;
-            record_search(
-                &mut self.name_matches(),
-                &classes[i],
-                &search.windows,
-                &listed,
-            );
-        }
+        self.resolve_name_matches(classes, &search).await?;
         let mut snapshots = assign(classes, &search, &self.name_matches());
         if snapshots.iter().any(|s| !s.windows.is_empty()) {
             let active = self.active_window().await.unwrap_or_else(|e| {
@@ -404,7 +430,7 @@ impl WindowBackend for KdotoolBackend {
     }
 
     async fn open_window_classes(&self) -> Result<Vec<String>, BackendError> {
-        let output = run("kdotool", CLASSES_ARGS).await?;
+        let output = self.run(CLASSES_ARGS).await?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let classes = parse_classes(&stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -425,7 +451,7 @@ impl WindowBackend for KdotoolBackend {
     async fn window_titles(&self, ids: &[WindowId]) -> Result<Option<Vec<String>>, BackendError> {
         let mut titles = Vec::with_capacity(ids.len());
         for id in ids {
-            let output = run("kdotool", &["getwindowname", id.as_str()]).await?;
+            let output = self.run(&["getwindowname", id.as_str()]).await?;
             check_status(&output, "kdotool getwindowname")?;
             titles.push(parse_window_name(&String::from_utf8_lossy(&output.stdout)));
         }
@@ -753,5 +779,228 @@ mod tests {
         // non-zero exit, prefer the data it did produce over discarding it.
         let result = interpret_search_output("{aaaa}\n", false, "some warning");
         assert_eq!(result.unwrap(), vec![WindowId::new("{aaaa}")]);
+    }
+
+    mod with_scripted_kdotool {
+        use super::super::*;
+        use crate::backend::process::scripted::{ScriptedRunner, exit, ok};
+
+        const KONSOLE: &str = "{6bd0e314-ef58-41f0-83aa-2cf821a91a35}";
+        const VSCODE: &str = "{bb1fdfae-a29e-4a87-8fe1-ef2ed1201c55}";
+        const CLASSED: &str = include_str!("../../tests/fixtures/kdotool-search-classnames.stdout");
+        const ACTIVE: &str = include_str!("../../tests/fixtures/kdotool-getactivewindow.stdout");
+        const DESKTOP: &str = include_str!("../../tests/fixtures/kdotool-current-desktop.stdout");
+
+        fn backend(runner: &ScriptedRunner) -> KdotoolBackend {
+            KdotoolBackend::with_runner(Box::new(runner.clone()))
+        }
+
+        fn class(name: &str) -> WindowClass {
+            WindowClass::parse(name).unwrap()
+        }
+
+        fn ids(ids: &[&str]) -> Vec<WindowId> {
+            ids.iter().map(|id| WindowId::new(*id)).collect()
+        }
+
+        #[tokio::test]
+        async fn list_windows_runs_one_anchored_search() {
+            let runner = ScriptedRunner::new([ok(&format!("{KONSOLE}\n"))]);
+            let windows = backend(&runner)
+                .list_windows(&class("org.kde.konsole"))
+                .await
+                .unwrap();
+            assert_eq!(windows, ids(&[KONSOLE]));
+            assert_eq!(
+                runner.calls(),
+                ["kdotool search --class --classname ^org\\.kde\\.konsole$"]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_failed_search_with_an_error_message_is_an_error() {
+            let runner = ScriptedRunner::new([exit(1, "", "no KWin scripting")]);
+            let err = backend(&runner)
+                .list_windows(&class("firefox"))
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("no KWin scripting"), "{err}");
+        }
+
+        #[tokio::test]
+        async fn window_actions_pass_the_id_to_the_matching_subcommand() {
+            let runner = ScriptedRunner::new([ok(""), ok(""), ok("")]);
+            let kdotool = backend(&runner);
+            let id = WindowId::new(KONSOLE);
+            kdotool.activate(&id).await.unwrap();
+            kdotool.minimize(&id).await.unwrap();
+            kdotool.close(&id).await.unwrap();
+            assert_eq!(
+                runner.calls(),
+                [
+                    format!("kdotool windowactivate {KONSOLE}"),
+                    format!("kdotool windowminimize {KONSOLE}"),
+                    format!("kdotool windowclose {KONSOLE}"),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_failed_window_action_is_an_error() {
+            let runner = ScriptedRunner::new([exit(1, "", "boom")]);
+            let err = backend(&runner)
+                .activate(&WindowId::new(KONSOLE))
+                .await
+                .unwrap_err();
+            assert!(matches!(err, BackendError::CommandFailed(_)), "{err:?}");
+        }
+
+        #[tokio::test]
+        async fn active_window_reads_one_id_or_none() {
+            let runner = ScriptedRunner::new([ok(ACTIVE), ok("\n")]);
+            let kdotool = backend(&runner);
+            assert_eq!(
+                kdotool.active_window().await.unwrap(),
+                Some(WindowId::new(ACTIVE.trim()))
+            );
+            assert_eq!(kdotool.active_window().await.unwrap(), None);
+        }
+
+        #[tokio::test]
+        async fn current_desktop_windows_keeps_the_windows_on_this_desktop() {
+            let runner = ScriptedRunner::new([ok(DESKTOP)]);
+            let here = backend(&runner)
+                .current_desktop_windows(&class("org.kde.konsole"))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(here.len(), 5, "{here:?}");
+            assert_eq!(
+                runner.calls(),
+                [
+                    "kdotool get_desktop search --class --classname ^org\\.kde\\.konsole$ getwindowid %@ get_desktop_for_window %@"
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn open_window_classes_lists_every_class_or_fails_with_stderr() {
+            let runner = ScriptedRunner::new([ok("a\nb\n"), exit(1, "", "no KWin")]);
+            let kdotool = backend(&runner);
+            assert_eq!(kdotool.open_window_classes().await.unwrap(), ["a", "b"]);
+            let err = kdotool.open_window_classes().await.unwrap_err();
+            assert!(err.to_string().contains("no KWin"), "{err}");
+            assert_eq!(
+                runner.calls(),
+                [
+                    "kdotool search --class . getwindowclassname %@",
+                    "kdotool search --class . getwindowclassname %@"
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn window_titles_reads_one_title_per_window() {
+            let runner = ScriptedRunner::new([ok("first\n"), ok("")]);
+            let titles = backend(&runner)
+                .window_titles(&ids(&[KONSOLE, VSCODE]))
+                .await
+                .unwrap();
+            assert_eq!(titles, Some(vec!["first".to_string(), String::new()]));
+            assert_eq!(
+                runner.calls(),
+                [
+                    format!("kdotool getwindowname {KONSOLE}"),
+                    format!("kdotool getwindowname {VSCODE}"),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn snapshot_many_of_no_class_runs_nothing() {
+            let runner = ScriptedRunner::new([]);
+            assert!(
+                backend(&runner)
+                    .snapshot_many(&[])
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(runner.calls().is_empty());
+        }
+
+        #[tokio::test]
+        async fn snapshot_many_places_a_name_only_match_once_and_caches_it() {
+            let wanted = [class("org.kde.konsole"), class("code"), class("zzz")];
+            // Tick 1: the classed search, then one per-class search for each
+            // class a listed window doesn't match by resourceClass, then
+            // the focus read.
+            let runner = ScriptedRunner::new([
+                ok(CLASSED),
+                ok(&format!("{KONSOLE}\n")),
+                ok(&format!("{VSCODE}\n")),
+                ok(""),
+                ok(ACTIVE),
+                // Tick 2: the cache answers, so only the search and focus.
+                ok(CLASSED),
+                ok(ACTIVE),
+            ]);
+            let kdotool = backend(&runner);
+            let first = kdotool.snapshot_many(&wanted).await.unwrap();
+            assert_eq!(first[0].windows, ids(&[KONSOLE]));
+            assert_eq!(first[1].windows, ids(&[VSCODE]));
+            assert!(first[2].windows.is_empty());
+            let active = Some(WindowId::new(ACTIVE.trim()));
+            assert!(first.iter().all(|s| s.active == active), "{first:?}");
+            assert_eq!(runner.calls().len(), 5, "{:?}", runner.calls());
+
+            let second = kdotool.snapshot_many(&wanted).await.unwrap();
+            assert_eq!(second, first);
+            assert_eq!(runner.calls().len(), 7, "{:?}", runner.calls());
+            assert!(runner.finished());
+        }
+
+        #[tokio::test]
+        async fn snapshot_many_with_no_window_skips_the_focus_read() {
+            let runner = ScriptedRunner::new([ok("")]);
+            let snapshots = backend(&runner)
+                .snapshot_many(&[class("firefox")])
+                .await
+                .unwrap();
+            assert_eq!(snapshots, [WindowSnapshot::default()]);
+            assert_eq!(runner.calls().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn snapshot_many_takes_a_failed_focus_read_as_nothing_focused() {
+            let runner = ScriptedRunner::new([
+                ok(&format!("{KONSOLE}\norg.kde.konsole\n")),
+                exit(1, "", "no active window"),
+            ]);
+            let snapshots = backend(&runner)
+                .snapshot_many(&[class("org.kde.konsole")])
+                .await
+                .unwrap();
+            assert_eq!(snapshots[0].windows, ids(&[KONSOLE]));
+            assert_eq!(snapshots[0].active, None);
+        }
+
+        #[tokio::test]
+        async fn snapshot_many_fails_when_the_search_or_a_name_search_fails() {
+            let runner = ScriptedRunner::new([exit(1, "", "boom")]);
+            assert!(
+                backend(&runner)
+                    .snapshot_many(&[class("code")])
+                    .await
+                    .is_err()
+            );
+            let runner = ScriptedRunner::new([ok(CLASSED), exit(1, "", "boom")]);
+            assert!(
+                backend(&runner)
+                    .snapshot_many(&[class("code")])
+                    .await
+                    .is_err()
+            );
+        }
     }
 }
