@@ -141,31 +141,46 @@ impl Shared {
     /// One refresh: one backend call for every class, then a repaint of
     /// the keys whose state changed.
     async fn tick(&self, classes: &[WindowClass]) {
-        let snapshots = match tokio::time::timeout(
-            self.tick_timeout,
-            self.backend.snapshot_many(classes),
-        )
-        .await
-        {
-            Err(_) => {
-                return self.failed(&format!(
-                    "the window backend took longer than {} s",
-                    self.tick_timeout.as_secs_f64()
-                ));
-            }
-            Ok(Err(e)) => return self.failed(&e.to_string()),
-            Ok(Ok(snapshots)) if snapshots.len() != classes.len() => {
-                return self.failed(&format!(
-                    "asked for {} classes, got {} snapshots",
-                    classes.len(),
-                    snapshots.len()
-                ));
-            }
-            Ok(Ok(snapshots)) => snapshots,
+        let Some(snapshots) = self.fetch_snapshots(classes).await else {
+            return;
         };
         if self.failing.swap(false, Ordering::Relaxed) {
             log::info!("the keys' running state is refreshing again");
         }
+        let paints = self.changed_states(classes, &snapshots);
+        self.send_paints(paints).await;
+    }
+
+    /// The tick's one backend call, one snapshot per class in order; `None`
+    /// (after logging through `failed`) when it timed out, failed or
+    /// returned the wrong number of snapshots.
+    async fn fetch_snapshots(&self, classes: &[WindowClass]) -> Option<Vec<WindowSnapshot>> {
+        let result =
+            tokio::time::timeout(self.tick_timeout, self.backend.snapshot_many(classes)).await;
+        let why = match result {
+            Ok(Ok(snapshots)) if snapshots.len() == classes.len() => return Some(snapshots),
+            Ok(Ok(snapshots)) => format!(
+                "asked for {} classes, got {} snapshots",
+                classes.len(),
+                snapshots.len()
+            ),
+            Ok(Err(e)) => e.to_string(),
+            Err(_) => format!(
+                "the window backend took longer than {} s",
+                self.tick_timeout.as_secs_f64()
+            ),
+        };
+        self.failed(&why);
+        None
+    }
+
+    /// Records each tracked key's new state and returns the paints for the
+    /// keys whose state changed: `(id, generation, state, image)`.
+    fn changed_states(
+        &self,
+        classes: &[WindowClass],
+        snapshots: &[WindowSnapshot],
+    ) -> Vec<(String, u64, KeyState, Arc<str>)> {
         let snapshot_of = |class: &WindowClass| {
             classes
                 .iter()
@@ -175,17 +190,9 @@ impl Shared {
         let mut paints = Vec::new();
         for (id, entry) in self.registry().iter_mut() {
             // A key tracked after `classes` was taken waits for the next tick.
-            let Some(primary) = entry.classes.first().and_then(snapshot_of) else {
+            let Some(state) = entry_state(entry, snapshot_of) else {
                 continue;
             };
-            let fallback = match entry.classes.get(1) {
-                Some(class) => match snapshot_of(class) {
-                    Some(snapshot) => Some(snapshot),
-                    None => continue,
-                },
-                None => None,
-            };
-            let state = key_state(primary, fallback);
             if entry.shown == Some(state) {
                 continue;
             }
@@ -197,6 +204,10 @@ impl Shared {
                 .or_insert_with(|| badge::compose(&icon, state).into());
             paints.push((id.clone(), entry.generation, state, Arc::clone(image)));
         }
+        paints
+    }
+
+    async fn send_paints(&self, paints: Vec<(String, u64, KeyState, Arc<str>)>) {
         for (id, generation, state, image) in paints {
             let _painting = self.paint_lock.lock().await;
             // Re-checked under the paint lock: since the registry lock was
@@ -216,6 +227,20 @@ impl Shared {
             }
         }
     }
+}
+
+/// A key's state from this tick's snapshots, or `None` when one of its
+/// classes was not in them (it was tracked after the tick began).
+fn entry_state<'a>(
+    entry: &Entry,
+    snapshot_of: impl Fn(&WindowClass) -> Option<&'a WindowSnapshot>,
+) -> Option<KeyState> {
+    let primary = snapshot_of(entry.classes.first()?)?;
+    let fallback = match entry.classes.get(1) {
+        Some(class) => Some(snapshot_of(class)?),
+        None => None,
+    };
+    Some(key_state(primary, fallback))
 }
 
 async fn poll(shared: Arc<Shared>) {
