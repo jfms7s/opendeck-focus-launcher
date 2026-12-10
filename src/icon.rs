@@ -295,7 +295,7 @@ impl IconCache {
         Self::with_loader(load_icon)
     }
 
-    fn with_loader(loader: fn(&str) -> Result<String, IconError>) -> Self {
+    pub(crate) fn with_loader(loader: fn(&str) -> Result<String, IconError>) -> Self {
         Self {
             entries: Mutex::new(HashMap::new()),
             loader,

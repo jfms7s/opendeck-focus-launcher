@@ -60,7 +60,7 @@ impl AppCatalog {
         Self::with_scanner(Arc::new(list_installed_apps), CATALOG_TTL)
     }
 
-    fn with_scanner(scanner: Scanner, ttl: Duration) -> Self {
+    pub(crate) fn with_scanner(scanner: Scanner, ttl: Duration) -> Self {
         Self {
             scanner,
             ttl,
