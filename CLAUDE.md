@@ -47,3 +47,7 @@ is public.
 
 Not frozen: Flatpak host launch (the owner chose full Flatpak support on
 2026-10-09).
+
+## PR quality gate
+
+The PR quality gate fails if duplication, dead code, complexity, cognitive complexity, CRAP or coverage get worse than `.quality-baseline.json`. It also fails if one improved and the baseline wasn't lowered. The fix is to copy the JSON between the `----- BEGIN .quality-baseline.json -----` and `----- END .quality-baseline.json -----` markers in the CI log into `.quality-baseline.json` in the same PR.
