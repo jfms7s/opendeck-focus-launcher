@@ -49,13 +49,25 @@ fn os_args<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Vec<OsString> {
     args.iter().map(|a| a.as_ref().to_os_string()).collect()
 }
 
+/// What to actually spawn for a `host_argv` result. In production, exactly
+/// that. In tests, `flatpak-spawn` is swapped for `false`, so a test that wrongly
+/// takes the sandbox path (e.g. a mutant of `sandboxed`/`host_argv`) fails fast
+/// instead of calling the real session bus.
+fn spawnable((program, args): (String, Vec<OsString>)) -> (String, Vec<OsString>) {
+    if cfg!(test) && program == "flatpak-spawn" {
+        ("false".to_string(), args)
+    } else {
+        (program, args)
+    }
+}
+
 /// A `tokio` command for `program args...` on the host.
 pub fn command<S: AsRef<std::ffi::OsStr>>(
     program: &str,
     args: &[S],
     host_use: HostUse,
 ) -> tokio::process::Command {
-    let (program, args) = host_argv(program, &os_args(args), sandboxed(), host_use);
+    let (program, args) = spawnable(host_argv(program, &os_args(args), sandboxed(), host_use));
     let mut cmd = tokio::process::Command::new(program);
     cmd.args(args);
     cmd
@@ -64,7 +76,12 @@ pub fn command<S: AsRef<std::ffi::OsStr>>(
 /// A blocking `std` command for `program args...` on the host (a tool call).
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn std_command<S: AsRef<std::ffi::OsStr>>(program: &str, args: &[S]) -> std::process::Command {
-    let (program, args) = host_argv(program, &os_args(args), sandboxed(), HostUse::Tool);
+    let (program, args) = spawnable(host_argv(
+        program,
+        &os_args(args),
+        sandboxed(),
+        HostUse::Tool,
+    ));
     let mut cmd = std::process::Command::new(program);
     cmd.args(args);
     cmd
@@ -149,6 +166,44 @@ mod tests {
             strs(&args),
             ["--host", "firefox", "--new-window", "a b; rm -rf ~"]
         );
+    }
+
+    /// Re-run by `sandboxed_is_true_when_flatpak_id_is_set` in a child with the
+    /// marker set; a plain run does nothing.
+    #[test]
+    fn sandboxed_probe() {
+        if std::env::var_os("OPENDECK_SANDBOX_PROBE").is_some() {
+            assert!(sandboxed());
+        }
+    }
+
+    #[test]
+    fn sandboxed_follows_flatpak_id() {
+        // Not a sandbox: the variable is unset in a normal test run.
+        assert_eq!(sandboxed(), std::env::var_os("FLATPAK_ID").is_some());
+        // A child with FLATPAK_ID set sees a sandbox (no set_var in this process).
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "host::tests::sandboxed_probe", "--nocapture"])
+            .env("FLATPAK_ID", "org.example.App")
+            .env("OPENDECK_SANDBOX_PROBE", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+    }
+
+    #[test]
+    fn tests_never_spawn_the_real_flatpak_spawn() {
+        let (program, args) = spawnable(("flatpak-spawn".into(), vec!["--host".into()]));
+        assert_eq!(program, "false");
+        assert_eq!(strs(&args), ["--host"]);
+        let (program, args) = spawnable(("wmctrl".into(), vec!["-l".into()]));
+        assert_eq!(program, "wmctrl");
+        assert_eq!(strs(&args), ["-l"]);
     }
 
     #[test]
