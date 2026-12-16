@@ -290,6 +290,7 @@ pub(super) fn near_miss_probe(window_class: &str, wanted: &WindowClass) -> bool 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::process::scripted::ScriptedRunner;
     use crate::backend::testing::{class, ids};
 
     // Captured from `wmctrl -l -x` on KDE Plasma 6 Wayland (XWayland
@@ -394,11 +395,14 @@ mod tests {
 
     #[tokio::test]
     async fn list_windows_skips_wmctrl_for_a_spaced_class() {
-        // Returns before running wmctrl, so this passes without it installed.
-        let windows = X11Backend::new()
+        // Returns before running wmctrl: the scripted runner has no answers, so
+        // a wmctrl call would fail the unwrap, and it records every call.
+        let runner = ScriptedRunner::new([]);
+        let windows = X11Backend::with_runner(Box::new(runner.clone()))
             .list_windows(&class("ELDEN RING"))
             .await
             .unwrap();
+        assert!(runner.calls().is_empty());
         assert!(windows.is_empty());
     }
 

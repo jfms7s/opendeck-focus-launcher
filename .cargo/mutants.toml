@@ -26,14 +26,4 @@ exclude_re = [
     # the `None => 0` arm. So `ticks < 0` -> `true` or `<=` can't change the result.
     "replace match guard ticks < 0 with true in step",
     "src/decision\\.rs:61:23: replace < with <= in step",
-    # Temporary, not equivalent mutants: these four make the tests run real host programs.
-    # With sandboxed() forced true (or host_argv's `!` deleted), the apps/process tests run
-    # `flatpak-spawn --host sh -c ...`, which goes over the real session bus. With as_str()
-    # returning "" or "xyzzy", x11::tests::list_windows_skips_wmctrl_for_a_spaced_class runs
-    # the real `wmctrl -l -x` against the desktop session. Tests must not reach the session.
-    # All four are caught when the tools are absent. Remove these once host.rs and the X11
-    # backend have a test seam for the program they run.
-    "replace sandboxed -> bool with true",
-    "delete ! in host_argv",
-    "replace WindowClass::as_str -> &str with ",
 ]
