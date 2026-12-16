@@ -1,5 +1,4 @@
 name: Release
-# Replaces the in-repo release jobs verify, build-macos, build, publish.
 on:
   push:
     tags: ["v*"]

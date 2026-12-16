@@ -1,7 +1,6 @@
 //! macOS window backend: the Accessibility API (AX). Running instances of
-//! an app are found from the kernel's process list (always current; AppKit's
-//! `NSWorkspace` lists only update while a main run loop runs, which this
-//! plugin doesn't have). Every AX call blocks, so each operation runs on
+//! an app are found from the kernel's process list, not `NSWorkspace`, whose
+//! list only updates while a main run loop runs. Every AX call blocks, so each operation runs on
 //! `spawn_blocking`, with a 1 s timeout per app so a hung app can't stall a
 //! key press.
 //!
@@ -25,8 +24,6 @@ const AX_TIMEOUT_SECS: f32 = 1.0;
 const NEEDS_PERMISSION: &str =
     "allow OpenDeck in System Settings > Privacy & Security > Accessibility";
 
-// Private, but stable for over a decade and what yabai and AltTab use to
-// get a window's CGWindowID from its AX element.
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn _AXUIElementGetWindow(element: &AXUIElement, window: *mut u32) -> AXError;

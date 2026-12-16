@@ -1,6 +1,5 @@
 name: CI
-# Replaces the in-repo jobs test, msrv, macos, msrv-macos, audit, quality and audit.yml (delete that
-# file: its weekly schedule lives here now; scheduled runs only run `audit`).
+# Scheduled runs only run `audit`.
 # `msrv` must match rust-version in Cargo.toml.
 on:
   push:

@@ -101,21 +101,11 @@ fn list_installed_apps_from_paths<I: IntoIterator<Item = PathBuf>>(
     desktops: &[String],
 ) -> Vec<AppEntry> {
     let locales = freedesktop_desktop_entry::get_languages_from_env();
-    // XDG data dirs can list the same app id twice (e.g. a Flatpak override
-    // in ~/.local/share/applications shadowing the system copy).
-    // `default_paths()`/`Iter` walk user dirs before system dirs, i.e. in XDG
-    // precedence order, so the first occurrence of each id wins. The id is
-    // recorded before any visibility check, so a hidden higher-precedence
-    // copy (`Hidden=true`, the spec's "deleted", a `NoDisplay=true` override
-    // in ~/.local/share/applications, or one meant for another desktop)
-    // hides the lower-precedence copies too.
     let mut seen_ids: HashSet<String> = HashSet::new();
     let mut apps: Vec<AppEntry> = Iter::new(paths.into_iter())
         .entries(Some(locales.as_slice()))
         .filter(|entry: &DesktopEntry| seen_ids.insert(entry.id().to_string()))
         .filter(|entry| {
-            // `Type=Link`/`Type=Directory` entries have no `Exec=`, so
-            // surfacing them in the dropdown would silently no-op on select.
             !entry.no_display()
                 && !entry.hidden()
                 && entry.type_() == Some("Application")
@@ -429,8 +419,6 @@ async fn spawn_checked(
 ) -> std::io::Result<()> {
     let program = cmd.as_std().get_program().to_string_lossy().into_owned();
     let mut child = cmd
-        // The app's own output stays out of the plugin log, which may
-        // be shared in bug reports; a failing exit is still logged below.
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

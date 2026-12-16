@@ -64,8 +64,6 @@ async fn run_with_timeout(
     args: &[&str],
     limit: Duration,
 ) -> Result<Output, BackendError> {
-    // Name the call by its subcommand only: later arguments can be long
-    // search patterns.
     let what = match args.first() {
         Some(sub) => format!("{cmd} {sub}"),
         None => cmd.to_string(),

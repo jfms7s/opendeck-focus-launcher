@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks that a built macOS binary is an Apple Silicon executable and, on a
-# Mac, that it is signed and starts. Used by ci.yml's `macos` job and by
-# release.yml's `build-macos` and `build` jobs, so the check lives in one place.
+# Mac, that it is signed and starts. Passed as `macos-check` in ci.yml and
+# `check-macos` in release.yml.
 #
 # Usage: scripts/check-macos-binary.sh <path> [--static]
 #   --static  only the checks that work off a Mac (on the Ubuntu runner that

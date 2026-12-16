@@ -1,8 +1,7 @@
 //! A cached list of installed apps, shared by every key.
 //!
-//! Scanning every `.desktop` file takes 7-58 ms; it used to run twice per key
-//! appearance and once per press. The catalog scans once, on the blocking
-//! pool, and reuses the result. Once the scan is older than `ttl`, a request
+//! Scanning every `.desktop` file takes 7-58 ms. The catalog scans once, on
+//! the blocking pool, and reuses the result. Once the scan is older than `ttl`, a request
 //! still gets the cached list at once and one rescan starts in the
 //! background (stale-while-revalidate), so a press never waits for it. A
 //! request waits for a scan only when there is none yet, when the property
@@ -258,7 +257,7 @@ mod tests {
         let (count, release, scanner) = gated();
         let catalog = AppCatalog::with_scanner(scanner, Duration::ZERO);
         catalog.all().await;
-        catalog.all().await; // starts background scan #2, blocked
+        catalog.all().await;
         eventually(|| count.load(Ordering::SeqCst) == 2).await;
         let refreshed = tokio::spawn({
             let catalog = Arc::new(catalog);
@@ -314,7 +313,7 @@ mod tests {
         });
         let catalog = AppCatalog::with_scanner(scanner, Duration::ZERO);
         assert_eq!(catalog.all().await.len(), 1);
-        catalog.all().await; // background rescan panics
+        catalog.all().await;
         eventually(|| !catalog.revalidating.load(Ordering::Acquire)).await;
         assert_eq!(count.load(Ordering::SeqCst), 2);
         assert_eq!(catalog.all().await.len(), 1);
