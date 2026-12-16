@@ -22,10 +22,6 @@ shell-words = "1.1"
 plist = "1"
 
 # The freedesktop side: .desktop files, icon themes, GNOME over D-Bus.
-# (Linux only: freedesktop-desktop-entry's gettext feature would build GNU
-# gettext from source on macOS. Its default gettext feature is off on Linux
-# too: it only applies Ubuntu's X-Ubuntu-Gettext-Domain name translations and
-# pulls in gettext-rs and the regex crates.)
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 freedesktop-desktop-entry = { version = "0.8", default-features = false }
 freedesktop-icons = "0.4"

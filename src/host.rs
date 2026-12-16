@@ -154,7 +154,7 @@ mod tests {
     #[test]
     fn std_and_tokio_commands_use_the_same_argv() {
         if sandboxed() {
-            return; // the wrapped shape is covered by the host_argv tests
+            return;
         }
         let cmd = std_command("gsettings", &["get", "a", "b"]);
         assert_eq!(cmd.get_program(), "gsettings");

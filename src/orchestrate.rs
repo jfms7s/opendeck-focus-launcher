@@ -1232,8 +1232,8 @@ mod tests {
 
     #[tokio::test]
     async fn close_all_with_a_blank_class_override_uses_the_apps_own_class() {
-        // A blank override used to reach the backends as "" or "  ", which
-        // every backend matched against every window on the desktop.
+        // A blank override must not reach the backends as "" or "  ": they
+        // would match it against every window on the desktop.
         for blank in ["", "  ", "\t"] {
             let h = Harness::new(with_windows("firefox", &["w1"]));
             let mut s = firefox();

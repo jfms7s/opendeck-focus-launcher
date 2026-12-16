@@ -17,8 +17,6 @@ use action::FocusOrLaunchAction;
 use backend::{BackendKind, select_backend};
 use openaction::{OpenActionResult, register_action, run};
 
-// Two workers are plenty: handlers are short, and every blocking step (the
-// apps scan, icon lookups and reads) runs on the blocking pool instead.
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> OpenActionResult<()> {
     simplelog::SimpleLogger::init(log::LevelFilter::Info, simplelog::Config::default())

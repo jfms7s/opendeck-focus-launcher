@@ -93,12 +93,11 @@ fn search_args(class: &WindowClass) -> Vec<String> {
 /// Arguments for the live state poller's kdotool run: every window
 /// matching any of `classes` (`--class` plus `--classname`, as
 /// `search_args`), then each of those windows' `resourceClass`. The focused
-/// window is read by a separate `getactivewindow` run: chained in front, a
-/// moment with no focused window (`workspace.activeWindow` null) would make
-/// the generated script throw and lose the whole tick. The pattern is the classes' anchored regexes
-/// joined with `|`, so it is built only from validated classes. kdotool
-/// can't run two `search`es in one script (v0.2.3 fails with "No such
-/// object path '/Scripting/Script0'"), hence one alternation.
+/// window is read by a separate `getactivewindow` run: chained here, a
+/// moment with no focused window would make the script throw. The pattern
+/// is the classes' anchored regexes joined with `|`, so it is built only
+/// from validated classes. kdotool can't run two `search`es in one script,
+/// hence one alternation.
 fn classed_search_args(classes: &[WindowClass]) -> Vec<String> {
     let pattern: Vec<String> = classes.iter().map(WindowClass::anchored_regex).collect();
     let mut args: Vec<String> = ["search", "--class", "--classname"]
@@ -393,16 +392,12 @@ impl WindowBackend for KdotoolBackend {
 
     /// Two kdotool runs per tick in the steady state: `classed_search_args`,
     /// then `getactivewindow` if any class has a window. A failed focus read
-    /// is taken as "nothing focused" (kdotool's script throws when no
-    /// window is active), as the default `snapshot` does.
-    /// `getwindowclassname` prints only `resourceClass`, so a window that
-    /// matched a class by `resourceName` alone (VS Code's `code`) can't be
-    /// placed from that output: for each (window, class) pair with no
-    /// `resourceClass` match, one per-class `search` decides, and the answer
-    /// is cached by window id. Ids are never reused and a window's names
-    /// don't change, so the cache stays exact; ids no longer listed are
-    /// dropped. A new matching window costs at most one extra `search` per
-    /// class, once. The lock is never held across a kdotool run.
+    /// is taken as "nothing focused", as the default `snapshot` does.
+    /// A window matched by `resourceName` alone (VS Code's `code`) can't be
+    /// placed from `getwindowclassname`, so one per-class `search` decides
+    /// and the answer is cached by window id (ids are never reused and names
+    /// don't change); ids no longer listed are dropped. The lock is never
+    /// held across a kdotool run.
     async fn snapshot_many(
         &self,
         classes: &[WindowClass],

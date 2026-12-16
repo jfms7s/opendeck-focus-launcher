@@ -180,7 +180,6 @@ mod tests {
         );
         let apps = list_apps_in(&[tmp.path().to_path_buf()]);
         assert_eq!(apps.len(), 2);
-        // Sorted by name, case-insensitively.
         assert_eq!(apps[0].id, "com.apple.calculator");
         assert_eq!(apps[0].name, "Calculator");
         assert_eq!(apps[0].icon, None);

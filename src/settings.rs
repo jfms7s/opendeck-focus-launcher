@@ -58,10 +58,6 @@ fn default_true() -> bool {
     true
 }
 
-// `openaction` falls back to `Default::default()` whenever the settings JSON
-// fails to deserialize at all, not just when fields are missing. A derived
-// `Default` would turn both "default on" options off, so this matches the
-// field-level `serde(default = "default_true")` instead.
 impl Default for FocusOrLaunchSettings {
     fn default() -> Self {
         Self {

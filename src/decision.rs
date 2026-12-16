@@ -237,7 +237,6 @@ mod tests {
             decide(&windows, Some(&id("w1")), true, true),
             Decision::Activate(id("w2"))
         );
-        // wraps around
         assert_eq!(
             decide(&windows, Some(&id("w3")), true, true),
             Decision::Activate(id("w1"))

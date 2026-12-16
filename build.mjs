@@ -47,7 +47,6 @@ function fail(message) {
 	process.exit(1);
 }
 
-// --- arguments -------------------------------------------------------------
 const args = process.argv.slice(2);
 let requireAll = false;
 let checkOnly = false;
@@ -72,7 +71,6 @@ for (let i = 0; i < args.length; i++) {
 if (requireAll && requested.length) fail("pass either --all or explicit targets, not both");
 if (release && !requested.length) requireAll = true;
 
-// --- metadata and consistency checks --------------------------------------
 const cargoToml = readFileSync("Cargo.toml", "utf8");
 const packageSection = cargoToml.split(/^\[/m).find((s) => s.startsWith("package]")) ?? "";
 const field = (name) => packageSection.match(new RegExp(`^${name}\\s*=\\s*"([^"]+)"`, "m"))?.[1];
@@ -142,7 +140,6 @@ if (checkOnly) {
 	process.exit(0);
 }
 
-// --- pick the binaries -------------------------------------------------------
 function hostTriple() {
 	try {
 		return execFileSync("rustc", ["-vV"], { encoding: "utf8" }).match(/^host:\s*(\S+)/m)?.[1];
@@ -187,7 +184,6 @@ const built = found.filter(([, bin]) => bin);
 if (!built.length) fail(`no release binary found for any of ${targets.join(", ")} (run: cargo build --release --locked)`);
 for (const t of missing) console.warn(`build.mjs: skipping ${t} (not built)`);
 
-// --- assemble ---------------------------------------------------------------
 const bundle = `${pluginUuid}.sdPlugin`;
 const archive = `${binName}.streamDeckPlugin`;
 const outDir = join("dist", bundle);
@@ -222,7 +218,6 @@ if (absent.length) {
 }
 console.log(`built ${outDir} (${built.map(([t]) => t).join(", ")})`);
 
-// --- package ------------------------------------------------------------------
 function zipBundle(into) {
 	const result = spawnSync("zip", ["-r", "-X", "-q", into, bundle], { cwd: "dist", stdio: "inherit" });
 	if (result.error || result.status !== 0) {
