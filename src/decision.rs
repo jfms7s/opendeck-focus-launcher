@@ -172,6 +172,8 @@ mod tests {
         assert_eq!(step(3, None, 0), Some(0));
         // A cursor past a list that shrank counts as no cursor.
         assert_eq!(step(2, Some(5), 1), Some(0));
+        // A cursor equal to len is stale too (the list shrank from 4 to 3).
+        assert_eq!(step(3, Some(3), 1), Some(0));
     }
 
     #[test]

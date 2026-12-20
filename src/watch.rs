@@ -412,6 +412,8 @@ mod tests {
         Windows(HashMap<String, Vec<WindowId>>, Option<WindowId>),
         Hang,
         Fail,
+        /// Answers with no snapshots at all, whatever was asked.
+        Short,
     }
 
     /// Records every `snapshot_many` call; answers from `replies` in turn,
@@ -485,6 +487,7 @@ mod tests {
             match reply {
                 Reply::Hang => std::future::pending().await,
                 Reply::Fail => Err(BackendError::CommandFailed("boom".into())),
+                Reply::Short => Ok(Vec::new()),
                 Reply::Windows(by_class, active) => Ok(classes
                     .iter()
                     .map(|c| WindowSnapshot {
@@ -610,11 +613,45 @@ mod tests {
         assert_eq!(painter.paints().len(), 1);
         // `apply_visuals` painted the plain icon again.
         w.track("k1", vec![class("konsole")], icon());
+        // The same icon keeps the badges composed for it.
+        assert_eq!(w.shared.registry()["k1"].composed.len(), 1);
         run_for(Duration::from_millis(10)).await;
         assert_eq!(painter.paints().len(), 2);
         assert_eq!(
             painter.paints()[1].1,
             badge::compose(ICON, KeyState::Closed)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn re_tracking_a_key_with_a_different_icon_paints_the_new_icon() {
+        let new_icon: Arc<str> = "data:image/png;base64,AAAA".into();
+        let backend = FakeBackend::new(vec![windows(&[], None)]);
+        let (painter, w) = watched_by_recorder(&backend);
+        w.track("k1", vec![class("konsole")], icon());
+        run_for(INTERVAL * 2).await;
+        w.track("k1", vec![class("konsole")], Arc::clone(&new_icon));
+        // A different icon drops the badges composed over the old one.
+        assert!(w.shared.registry()["k1"].composed.is_empty());
+        run_for(Duration::from_millis(10)).await;
+        let paints = painter.paints();
+        assert_eq!(paints.len(), 2, "{paints:?}");
+        assert_eq!(paints[1].1, badge::compose(&new_icon, KeyState::Closed));
+        assert_ne!(paints[0].1, paints[1].1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wrong_number_of_snapshots_is_a_failed_tick() {
+        let backend = FakeBackend::new(vec![Reply::Short, windows(&[], None)]);
+        let (painter, w) = watched_by_recorder(&backend);
+        w.track("k1", vec![class("konsole")], icon());
+        run_for(Duration::from_millis(10)).await;
+        assert!(painter.paints().is_empty());
+        // The poller survived it and the next tick paints.
+        run_for(INTERVAL).await;
+        assert_eq!(
+            painter.paints(),
+            [("k1".to_string(), badge::compose(ICON, KeyState::Closed))]
         );
     }
 

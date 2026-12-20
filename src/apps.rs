@@ -659,6 +659,22 @@ mod tests {
     }
 
     #[test]
+    fn a_percent_before_a_non_letter_keeps_both_characters() {
+        assert_eq!(
+            desktop_argv("app 50%1 %-x").unwrap(),
+            vec!["app", "50%1", "%-x"]
+        );
+    }
+
+    #[test]
+    fn string_escapes_decode_and_other_backslashes_stay() {
+        assert_eq!(
+            unescape_string_value(r"a\sb\nc\td\re\\f\xg"),
+            "a b\nc\td\re\\f\\xg"
+        );
+    }
+
+    #[test]
     fn rejects_empty_and_unterminated_exec() {
         assert_eq!(desktop_argv(""), Err(ExecError::Empty));
         assert_eq!(desktop_argv("%u %F"), Err(ExecError::Empty));

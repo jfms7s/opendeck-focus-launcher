@@ -535,6 +535,21 @@ mod tests {
     }
 
     #[test]
+    fn accepts_a_file_of_exactly_the_cap_and_reads_all_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("edge.png");
+        let file = std::fs::File::create(&path).unwrap();
+        let two_mib = 2 * 1024 * 1024;
+        file.set_len(two_mib).unwrap();
+        assert_eq!(MAX_ICON_BYTES, two_mib);
+        let expected = format!(
+            "data:image/png;base64,{}",
+            STANDARD.encode(vec![0u8; two_mib as usize])
+        );
+        assert_eq!(build_image_payload(&path).unwrap(), expected);
+    }
+
+    #[test]
     fn reports_a_missing_file() {
         let result = build_image_payload(Path::new("/nonexistent/icon.png"));
         assert!(matches!(result, Err(IconError::Read(_, _))));
