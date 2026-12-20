@@ -260,7 +260,7 @@ fn parse_current_desktop_windows(stdout: &str) -> Result<Vec<WindowId>, BackendE
     let (ids, desktops) = rest.split_at(rest.len() / 2);
     let mut here = Vec::new();
     for (id, desktop) in ids.iter().zip(desktops) {
-        if !(id.starts_with('{') && id.ends_with('}')) {
+        if !is_window_id(id) {
             return Err(bad(format!("{id:?} is not a window id")));
         }
         if on_desktop(desktop, current).map_err(bad)? {
@@ -532,6 +532,9 @@ mod tests {
             "x\nk\n",
             "{a}\nk\n{b}\n",
             "{a}\n{b}\nk\n",
+            "{}\nk\n",
+            "{abc\nk\n",
+            "abc}\nk\n",
         ] {
             assert!(
                 matches!(
@@ -623,6 +626,9 @@ mod tests {
             "1\n{a}\n",
             "1\n{a}\nx\n",
             "1\nnot-an-id\n1\n",
+            "1\n{}\n1\n",
+            "1\n{abc\n1\n",
+            "1\nabc}\n1\n",
             "1\n{a}\n{b}\n1\n",
         ] {
             assert!(

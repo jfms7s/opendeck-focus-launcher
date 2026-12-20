@@ -682,6 +682,12 @@ mod tests {
         assert_eq!(dial_title(Some(&preview(1, 1, None))), "1/1");
         assert_eq!(dial_title(Some(&preview(1, 2, Some("  ")))), "1/2");
         assert_eq!(dial_title(None), "no windows");
+        // A title of exactly DIAL_TITLE_CHARS is shown whole.
+        let exact = "x".repeat(DIAL_TITLE_CHARS);
+        assert_eq!(
+            dial_title(Some(&preview(1, 2, Some(&exact)))),
+            format!("1/2\n{exact}")
+        );
         let long = dial_title(Some(&preview(1, 2, Some("ansible-management — Konsole"))));
         assert_eq!(long, "1/2\nansible-managemen…");
         assert_eq!(

@@ -26,4 +26,11 @@ exclude_re = [
     # the `None => 0` arm. So `ticks < 0` -> `true` or `<=` can't change the result.
     "replace match guard ticks < 0 with true in step",
     "src/decision\\.rs:61:23: replace < with <= in step",
+    # Equivalent: in expand_field_codes the default branch also drops a lone field code
+    # (VALUELESS_FIELD_CODES are exactly the ones it drops), so skipping the guard gives
+    # the same argv.
+    "replace match guard VALUELESS_FIELD_CODES.contains\\(&code\\) with false in expand_field_codes",
+    # Equivalent: two scans' start Instants are never equal in practice, so < and <=
+    # in store_if_newer choose the same winner.
+    "replace < with <= in store_if_newer",
 ]

@@ -119,6 +119,7 @@ mod tests {
     fn malformed_ids_never_parse() {
         for bad in [
             "", "4242", "4242/", "/7", "a/7", "4242/b", "0/7", "-1/7", "4242/0", "1/2/3", " 1/2",
+            "+4242/7", "4242/+7",
         ] {
             assert_eq!(parse_window_id(&WindowId::new(bad)), None, "{bad:?}");
         }

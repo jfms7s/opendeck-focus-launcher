@@ -610,6 +610,8 @@ mod tests {
         titles_err: Option<BackendError>,
         /// Drop the last title, breaking the one-title-per-id contract.
         titles_short: bool,
+        /// Answers one title too many.
+        titles_long: bool,
         title_calls: Mutex<Vec<Vec<WindowId>>>,
         /// The windows on the current desktop; `None` plays a backend that
         /// can't tell desktops apart.
@@ -695,6 +697,9 @@ mod tests {
                     .collect();
                 if self.titles_short {
                     out.pop();
+                }
+                if self.titles_long {
+                    out.push("an extra title".to_string());
                 }
                 out
             }))
@@ -1017,6 +1022,17 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((preview.id, preview.title), (id("w2"), None));
+    }
+
+    #[tokio::test]
+    async fn a_backend_answering_two_titles_for_one_window_gives_no_title() {
+        let mut backend = with_titled_windows(GRAFANA_AND_GITHUB);
+        backend.titles_long = true;
+        let preview = dial_preview(&backend, &firefox(), &firefox_apps(), None, 1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((preview.id, preview.title), (id("w1"), None));
     }
 
     #[tokio::test]

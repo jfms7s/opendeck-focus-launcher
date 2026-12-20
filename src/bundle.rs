@@ -287,6 +287,56 @@ mod tests {
     }
 
     #[test]
+    fn integer_flags_hide_a_bundle_only_when_they_are_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (id, flag, value) in [
+            ("agent", "LSUIElement", 1_i64),
+            ("background", "LSBackgroundOnly", 1),
+            ("shown", "LSUIElement", 0),
+        ] {
+            let plist = [
+                ("CFBundleIdentifier", s(id)),
+                (flag, Value::Integer(value.into())),
+            ];
+            app(tmp.path(), id, &plist, false);
+        }
+        let apps = list_apps_in(&[tmp.path().to_path_buf()]);
+        assert_eq!(
+            apps.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            ["shown"]
+        );
+    }
+
+    /// How many apps `list_apps_in` finds when a valid Info.plist is padded
+    /// with trailing spaces to `size` bytes (a literal, not `MAX_PLIST_BYTES`).
+    fn apps_in_a_plist_padded_to(size: u64) -> usize {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let bundle = app(
+            tmp.path(),
+            "Padded",
+            &[("CFBundleIdentifier", s("padded"))],
+            false,
+        );
+        let plist = bundle.join("Contents/Info.plist");
+        let written = std::fs::metadata(&plist).unwrap().len();
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&plist)
+            .unwrap();
+        f.write_all(&vec![b' '; (size - written) as usize]).unwrap();
+        assert_eq!(std::fs::metadata(&plist).unwrap().len(), size);
+        list_apps_in(&[tmp.path().to_path_buf()]).len()
+    }
+
+    #[test]
+    fn a_valid_plist_is_read_up_to_one_mib_and_skipped_beyond() {
+        let one_mib = 1024 * 1024;
+        assert_eq!(apps_in_a_plist_padded_to(one_mib), 1);
+        assert_eq!(apps_in_a_plist_padded_to(one_mib + 1), 0);
+    }
+
+    #[test]
     fn duplicates_keep_the_first_search_folder() {
         let first = tempfile::tempdir().unwrap();
         let second = tempfile::tempdir().unwrap();
