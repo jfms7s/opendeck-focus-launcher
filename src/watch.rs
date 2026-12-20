@@ -641,21 +641,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_wrong_number_of_snapshots_is_a_failed_tick() {
-        let backend = FakeBackend::new(vec![Reply::Short, windows(&[], None)]);
-        let (painter, w) = watched_by_recorder(&backend);
-        w.track("k1", vec![class("konsole")], icon());
-        run_for(Duration::from_millis(10)).await;
-        assert!(painter.paints().is_empty());
-        // The poller survived it and the next tick paints.
-        run_for(INTERVAL).await;
-        assert_eq!(
-            painter.paints(),
-            [("k1".to_string(), badge::compose(ICON, KeyState::Closed))]
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn a_hung_tick_is_abandoned_and_the_next_one_runs() {
         let backend = FakeBackend::new(vec![Reply::Hang, windows(&[("konsole", &["w1"])], None)]);
         let (painter, w) = watched_by_recorder(&backend);
@@ -673,16 +658,19 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_failed_tick_paints_nothing_and_the_poller_keeps_going() {
-        let backend = FakeBackend::new(vec![Reply::Fail, windows(&[], None)]);
-        let (painter, w) = watched_by_recorder(&backend);
-        w.track("k1", vec![class("konsole")], icon());
-        run_for(Duration::from_millis(10)).await;
-        assert!(painter.paints().is_empty());
-        run_for(INTERVAL).await;
-        assert_eq!(
-            painter.paints(),
-            [("k1".to_string(), badge::compose(ICON, KeyState::Closed))]
-        );
+        // Reply::Short returns fewer snapshots than classes asked: a failed tick too.
+        for failure in [Reply::Fail, Reply::Short] {
+            let backend = FakeBackend::new(vec![failure, windows(&[], None)]);
+            let (painter, w) = watched_by_recorder(&backend);
+            w.track("k1", vec![class("konsole")], icon());
+            run_for(Duration::from_millis(10)).await;
+            assert!(painter.paints().is_empty());
+            run_for(INTERVAL).await;
+            assert_eq!(
+                painter.paints(),
+                [("k1".to_string(), badge::compose(ICON, KeyState::Closed))]
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]

@@ -289,38 +289,22 @@ mod tests {
     #[test]
     fn integer_flags_hide_a_bundle_only_when_they_are_one() {
         let tmp = tempfile::tempdir().unwrap();
-        app(
-            tmp.path(),
-            "Agent",
-            &[
-                ("CFBundleIdentifier", s("agent")),
-                ("LSUIElement", Value::Integer(1.into())),
-            ],
-            false,
+        for (id, flag, value) in [
+            ("agent", "LSUIElement", 1_i64),
+            ("background", "LSBackgroundOnly", 1),
+            ("shown", "LSUIElement", 0),
+        ] {
+            let plist = [
+                ("CFBundleIdentifier", s(id)),
+                (flag, Value::Integer(value.into())),
+            ];
+            app(tmp.path(), id, &plist, false);
+        }
+        let apps = list_apps_in(&[tmp.path().to_path_buf()]);
+        assert_eq!(
+            apps.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            ["shown"]
         );
-        app(
-            tmp.path(),
-            "Background",
-            &[
-                ("CFBundleIdentifier", s("background")),
-                ("LSBackgroundOnly", Value::Integer(1.into())),
-            ],
-            false,
-        );
-        app(
-            tmp.path(),
-            "Shown",
-            &[
-                ("CFBundleIdentifier", s("shown")),
-                ("LSUIElement", Value::Integer(0.into())),
-            ],
-            false,
-        );
-        let ids: Vec<_> = list_apps_in(&[tmp.path().to_path_buf()])
-            .into_iter()
-            .map(|a| a.id)
-            .collect();
-        assert_eq!(ids, ["shown"]);
     }
 
     /// How many apps `list_apps_in` finds when a valid Info.plist is padded
