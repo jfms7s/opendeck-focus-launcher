@@ -274,12 +274,6 @@ TMPDIR=~/.cache/mutation-tmp CARGO_BUILD_JOBS=2 cargo mutants -j 2
   - three one-call openaction hooks (`send_apps_to_pi`, `key_up`,
     `DeckPainter::paint`), which no test can reach without OpenDeck;
   - two equivalent mutants in `decision::step`;
-  - for now, four mutants that make the tests run real host programs:
-    `sandboxed()` forced true and `host_argv`'s `!` deleted (the tests then
-    run `flatpak-spawn --host`, which goes over the session bus), and
-    `WindowClass::as_str` returning a fixed string (the X11 test then runs the
-    real `wmctrl`). Tests never touch the desktop session. These four come
-    back in once `host.rs` and the X11 backend have a test seam.
   - the macOS-twin excludes in `apps.rs`, `select.rs` and `icon.rs` and the
     `decision.rs` equivalents match by line number in `.cargo/mutants.toml`:
     when those lines move, update the `exclude_re` entries, or the score drops.
